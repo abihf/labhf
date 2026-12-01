@@ -144,9 +144,11 @@ rm -f /usr/lib/sysimage/libdnf5/transaction_history.sqlite*
 rm -rf /var/lib/rpm-state
 # /boot must be empty in the tree; the sealer stage adds the signed UKI
 rm -rf /boot && mkdir -p /boot
-# packages leave runtime files behind (kea: /run/kea, recreated by its unit /
-# tmpfiles at boot; selinux-policy: /run/selinux-policy, scratch files of a
-# policy rebuild that is already in the image); bootc lint rejects content
-# under /run
-rm -rf /run/dnf /run/kea /run/selinux-policy
+# /run is a tmpfs at boot (systemd-tmpfiles and units recreate what they
+# need), so anything in it here is build residue: packages' runtime files
+# (kea, selinux-policy, dnf) and, since late Nov 2026, the directories the
+# upstream fedora-bootc image itself ships (/run/systemd, /run/sudo, ...).
+# bootc lint rejects content under /run. Mount points of this RUN step
+# (e.g. /run/.containerenv) can't be removed; ignore those errors.
+find /run -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
 # lint runs in its own RUN step (Containerfile) without /run/secrets mounted
