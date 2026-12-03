@@ -36,6 +36,14 @@ size=16M" | sfdisk -q "$f" || exit 1
     sleep 1; ok=1; [[ -b $d/${l#/dev/}p1 ]] || ok=0
     losetup -d "$l"; (( ok ))'
 
+# the ESP is vfat: the kernel must mount it (vm-install.sh)
+echo "filesystems: $(awk '{print $NF}' /proc/filesystems | tr '\n' ' ')"
+sudo modprobe vfat 2>&1 | sed 's/^/modprobe vfat: /' || true
+check "mount vfat" sudo bash -c '
+    f=$(mktemp); d=$(mktemp -d); trap "umount $d 2>/dev/null; rmdir $d; rm -f $f" EXIT
+    truncate -s 64M "$f"; mkfs.vfat -n T "$f" >/dev/null || exit 1
+    mount -o loop "$f" "$d" || { dmesg 2>&1 | tail -n 5; exit 1; }'
+
 # tools the QEMU test uses
 for t in qemu-system-x86_64 qemu-img swtpm socat ssh ssh-keygen make podman sfdisk; do
     command -v "$t" >/dev/null && ok "$t" || bad "$t not installed"
