@@ -11,12 +11,13 @@ loop=$(losetup --show -fP vm/disk.raw)
 trap 'losetup -d "$loop"' EXIT
 
 # the installer finds the image in root's container storage, wherever it is
-# (CI keeps it in /mnt/containers); --cgroups=enabled: CI's containers.conf
-# disables cgroups, which podman refuses together with --pid=host
+# (CI keeps it in /mnt/containers). INSTALL_RUN_ARGS: CI's containers.conf
+# disables cgroups, which podman refuses together with --pid=host (CI: --pid=private)
+: "${INSTALL_RUN_ARGS:=--pid=host}"
 graphroot=$($PODMAN info --format '{{.Store.GraphRoot}}')
 
 # The checkout's installer overrides the image's copy (no rebuild while iterating).
-$PODMAN run --rm $([[ -t 0 ]] && echo -it || echo -i) --privileged --cgroups=enabled --pid=host --ipc=host \
+$PODMAN run --rm $([[ -t 0 ]] && echo -it || echo -i) --privileged $INSTALL_RUN_ARGS --ipc=host \
     --security-opt label=type:unconfined_t \
     -v "$graphroot:/var/lib/containers" -v /dev:/dev \
     -v "$PWD/rootfs/usr/bin/labhf-install-disk:/usr/bin/labhf-install-disk:ro" \
