@@ -27,7 +27,9 @@ concurrency:
 
 jobs:
   build:
-    runs-on: namespace-profile-labhf
+    # privileged: the runner is a container; podman (pivot_root), loop devices
+    # and KVM need it. Runner profile settings: container.privileged
+    runs-on: namespace-profile-labhf;container.privileged=true
     timeout-minutes: 240
     steps:
       # third-party code pinned by commit / digest: this job holds the db key
