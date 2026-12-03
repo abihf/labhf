@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build the sealed labhf image, test it in QEMU and push it to ghcr.io/<owner>/labhf.
-# Manual runs only test the pushed :latest unless "build" is ticked.
+# Build the sealed labhf image (Namespace runner), test it in QEMU (GitHub-hosted
+# runner: the Namespace kernel has no FAT codepage, so it cannot mount the ESP),
+# then tag it ghcr.io/<owner>/labhf:{latest,YYYYMMDD,...}.
+# The build job pushes only :sha-<commit>; the test job promotes the other tags
+# once the VM booted. Manual runs only test the pushed :latest unless "build" is ticked.
 #
 # Repository secrets (see README "CI: GitHub Actions"):
 #   SB_DB_KEY    keys/db.key  (Secure Boot db private key; PK/KEK stay offline)
@@ -33,8 +36,9 @@ concurrency:
 
 jobs:
   build:
-    # privileged: the runner is a container; podman (pivot_root), loop devices
-    # and KVM need it. Runner profile settings: container.privileged
+    if: github.event_name != 'workflow_dispatch' || inputs.build
+    # privileged: the runner is a container; podman (pivot_root) needs it
+    # (runner profile feature container.privileged)
     runs-on: namespace-profile-labhf;container.privileged=true
     timeout-minutes: 240
     steps:
@@ -75,19 +79,9 @@ jobs:
 
       - name: Compute tags
         run: |
-          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/labhf"
-          tags="sha-${GITHUB_SHA::7}"
-          if [[ $GITHUB_REF == refs/heads/main ]]; then
-            tags+=" latest $(date -u +%Y%m%d)"
-          else
-            branch=${GITHUB_REF_NAME//[^a-zA-Z0-9_.-]/-}
-            tags+=" ${branch,,}"
-          fi
-          echo "IMAGE_REPO=$repo" >> "$GITHUB_ENV"
-          echo "TAGS=$tags" >> "$GITHUB_ENV"
-          # no SOURCE_DATE_EPOCH: make build takes the packages' (layers then
-          # change with packages, not with every commit)
-          echo "Pushing $repo: $tags"
+          echo "IMAGE_REPO=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/labhf" >> "$GITHUB_ENV"
+          # only the commit tag: the test job adds the others after the VM booted
+          echo "TAGS=sha-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
       # Ubuntu 26.04's own podman (5.x); runs on the runner, no nested container
       - name: Install podman
@@ -127,18 +121,10 @@ jobs:
           EOF
           sudo podman info --format '{{.Store.GraphRoot}} {{.Store.GraphDriverName}}'
 
-      # everything the later steps need, and a check that this runner can do it,
-      # before the build starts
-      - name: Install QEMU and swtpm
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils swtpm socat openssh-client make fdisk dosfstools mtools kmod
-
       - name: Check runner compatibility
-        run: scripts/ci-preflight.sh
+        run: scripts/ci-preflight.sh build
 
       - name: Build
-        if: github.event_name != 'workflow_dispatch' || inputs.build
         env:
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -150,28 +136,7 @@ jobs:
           sudo --preserve-env=IMAGE_REPO,TAGS,REGISTRY_USER,REGISTRY_TOKEN,BUILD_LABELS \
             bash scripts/ci-build.sh
 
-      # no build: test what was pushed last
-      - name: Pull latest image
-        if: github.event_name == 'workflow_dispatch' && !inputs.build
-        env:
-          REGISTRY_USER: ${{ github.actor }}
-          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          sudo podman login ghcr.io -u "$REGISTRY_USER" --password-stdin <<<"$REGISTRY_TOKEN"
-          sudo podman pull "$IMAGE_REPO:latest"
-          sudo podman tag "$IMAGE_REPO:latest" localhost/labhf:ci
-          sudo podman logout ghcr.io || true
-
-      # boot the image before it is pushed: Secure Boot OVMF with our keys,
-      # swtpm, LUKS unlock, k3s (scripts/vm-ci.sh)
-      - name: Test in QEMU
-        timeout-minutes: 30
-        run: |
-          make tools vm-vars PODMAN="sudo podman"   # sudo in PODMAN: the tools container runs as this user
-          sudo --preserve-env=PATH bash scripts/vm-ci.sh
-
-      - name: Push
-        if: github.event_name != 'workflow_dispatch' || inputs.build
+      - name: Push (commit tag only)
         env:
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -180,5 +145,110 @@ jobs:
             bash scripts/ci-push.sh
 
       - name: Remove signing material
+        if: always()
+        run: sudo rm -rf keys
+
+  test:
+    needs: build
+    # skipped build = manual run that tests :latest; a failed build stops here
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    # GitHub-hosted: a full kernel (FAT, loop partitions) and /dev/kvm. Holds
+    # only the public db.crt, never the signing key.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compute tags
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/labhf"
+          tags="sha-${GITHUB_SHA::7}"
+          if [[ $GITHUB_REF == refs/heads/main ]]; then
+            tags+=" latest $(date -u +%Y%m%d)"
+          else
+            branch=${GITHUB_REF_NAME//[^a-zA-Z0-9_.-]/-}
+            tags+=" ${branch,,}"
+          fi
+          echo "IMAGE_REPO=$repo" >> "$GITHUB_ENV"
+          echo "TAGS=$tags" >> "$GITHUB_ENV"
+          if [[ ${{ needs.build.result }} == success ]]; then
+            echo "TEST_TAG=sha-${GITHUB_SHA::7}" >> "$GITHUB_ENV"   # what was just built
+          else
+            echo "TEST_TAG=latest" >> "$GITHUB_ENV"                 # manual run, no build
+          fi
+
+      - name: Restore Secure Boot certificate
+        env:
+          SB_DB_CRT: ${{ secrets.SB_DB_CRT }}
+        run: |
+          [[ -n $SB_DB_CRT ]] || { echo "::error::repository secret SB_DB_CRT is not set"; exit 1; }
+          mkdir -p keys
+          printf '%s\n' "$SB_DB_CRT" > keys/db.crt
+          touch keys/db.key   # only a make prerequisite: the private key is not available here
+          openssl x509 -in keys/db.crt -noout -subject -enddate
+
+      - name: Install QEMU and swtpm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils swtpm socat openssh-client make fdisk dosfstools skopeo
+          # KVM for the runner user (/dev/kvm is root-only by default)
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install podman
+        uses: redhat-actions/podman-install@4a5b244246ee7d71f896e53bbde9d98a503ddb9b # main, 2026-10-19 (after v1.1.1)
+
+      - name: Configure container storage
+        run: |
+          sudo mkdir -p /mnt/containers /etc/containers
+          sudo tee /etc/containers/storage.conf >/dev/null <<'EOF'
+          [storage]
+          driver = "overlay"
+          runroot = "/run/containers/storage"
+          graphroot = "/mnt/containers"
+          EOF
+          sudo podman info --format '{{.Store.GraphRoot}} {{.Store.GraphDriverName}}'
+
+      - name: Check runner compatibility
+        run: scripts/ci-preflight.sh test
+
+      - name: Pull image under test
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sudo podman login ghcr.io -u "$REGISTRY_USER" --password-stdin <<<"$REGISTRY_TOKEN"
+          sudo podman pull "$IMAGE_REPO:$TEST_TAG"
+          sudo podman tag "$IMAGE_REPO:$TEST_TAG" localhost/labhf:ci
+          sudo podman logout ghcr.io || true
+
+      # boot it: Secure Boot OVMF with our db cert, swtpm, LUKS unlock, k3s
+      # (scripts/vm-ci.sh)
+      - name: Test in QEMU
+        timeout-minutes: 30
+        run: |
+          make -o keys/db.key tools vm-vars PODMAN="sudo podman"   # sudo in PODMAN: the tools container runs as this user
+          sudo --preserve-env=PATH bash scripts/vm-ci.sh
+
+      # the VM booted: the other tags point at the tested image (same digest)
+      - name: Promote tags
+        if: github.event_name != 'workflow_dispatch' || inputs.build
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for tag in $TAGS; do
+            [[ $tag == "$TEST_TAG" ]] && continue
+            skopeo copy --preserve-digests --src-creds "$REGISTRY_USER:$REGISTRY_TOKEN" \
+              --dest-creds "$REGISTRY_USER:$REGISTRY_TOKEN" \
+              "docker://$IMAGE_REPO:$TEST_TAG" "docker://$IMAGE_REPO:$tag"
+          done
+
+      - name: Cleanup
         if: always()
         run: sudo rm -rf keys vm
