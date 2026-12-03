@@ -120,6 +120,8 @@ jobs:
           netns = "host"
           EOF
           sudo podman info --format '{{.Store.GraphRoot}} {{.Store.GraphDriverName}}'
+          # is the storage on the cache volume? (cache hit: it starts non-empty)
+          findmnt -T /mnt/containers; ls -la /mnt/containers | head; du -sh /mnt/containers
 
       - name: Check runner compatibility
         run: scripts/ci-preflight.sh build
@@ -143,6 +145,10 @@ jobs:
         run: |
           sudo --preserve-env=IMAGE_REPO,TAGS,REGISTRY_USER,REGISTRY_TOKEN \
             bash scripts/ci-push.sh
+
+      - name: Cache volume usage
+        if: always()
+        run: findmnt -T /mnt/containers; du -sh /mnt/containers; ls -la /cache 2>&1 | head
 
       - name: Remove signing material
         if: always()
