@@ -105,6 +105,13 @@ jobs:
           runroot = "/run/containers/storage"
           graphroot = "/mnt/containers"
           EOF
+          # Namespace runners are containers: keyctl is denied (crun "create
+          # keyring: Operation not permitted") and /sys/fs/cgroup is read-only
+          sudo tee /etc/containers/containers.conf >/dev/null <<'EOF'
+          [containers]
+          keyring = false
+          cgroups = "disabled"
+          EOF
           sudo podman info --format '{{.Store.GraphRoot}} {{.Store.GraphDriverName}}'
 
       - name: Build
