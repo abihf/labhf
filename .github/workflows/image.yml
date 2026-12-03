@@ -115,6 +115,9 @@ jobs:
           cgroups = "disabled"
           # default is net.ipv4.ping_group_range=0 0: /proc/sys is read-only here
           default_sysctls = []
+          # netavark's nftables rules fail here ("nft did not return successfully"):
+          # containers share the runner's network instead (build RUN steps too)
+          netns = "host"
           EOF
           sudo podman info --format '{{.Store.GraphRoot}} {{.Store.GraphDriverName}}'
 
