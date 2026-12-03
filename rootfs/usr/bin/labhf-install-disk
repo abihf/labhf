@@ -123,10 +123,19 @@ mount "$esp" "$mnt/boot"
 
 if [[ ${LABHF_DEBUG_STORAGE:-0} == 1 ]]; then
     echo ">> debug: container storage as the installer sees it"
-    ls -la /var/lib/containers/storage 2>&1 | head -n 15
-    grep -vE '^\s*(#|$)' /etc/containers/storage.conf 2>&1 | head -n 20
-    command -v podman >/dev/null && podman images 2>&1 | head -n 10
-    command -v skopeo >/dev/null && skopeo inspect --no-tags "containers-storage:$image" 2>&1 | head -n 5
+    {
+        ls -la /var/lib/containers/storage/overlay-images
+        head -c 600 /var/lib/containers/storage/overlay-images/images.json; echo
+        for f in /etc/containers/storage.conf /usr/share/containers/storage.conf /usr/lib/containers/storage.conf; do
+            echo "-- $f"; grep -vE '^\s*(#|$)' "$f"
+        done
+        echo "-- /usr/lib/containers/storage:"; ls -la /usr/lib/containers/storage
+        echo "-- env: $(env | grep -E '^(CONTAINERS|STORAGE|XDG)' | tr '\n' ' ')"
+        command -v podman skopeo bootc
+        bootc --version
+        podman --root /var/lib/containers/storage images
+        skopeo inspect --no-tags "containers-storage:$image" | head -n 5
+    } 2>&1 | head -n 80 || true
 fi
 echo ">> bootc install to-filesystem"
 bootc install to-filesystem \
