@@ -122,33 +122,6 @@ mkdir -p "$mnt/state" "$mnt/boot"
 mount "/dev/mapper/$mapper" "$mnt/state"
 mount "$esp" "$mnt/boot"
 
-if [[ ${LABHF_DEBUG_STORAGE:-0} == 1 ]]; then
-    echo ">> debug: container storage as the installer sees it"
-    {
-        ls -la /var/lib/containers/storage/overlay-images
-        head -c 600 /var/lib/containers/storage/overlay-images/images.json; echo
-        for f in /etc/containers/storage.conf /usr/share/containers/storage.conf /usr/lib/containers/storage.conf; do
-            echo "-- $f"; grep -vE '^\s*(#|$)' "$f"
-        done
-        echo "-- /usr/lib/containers/storage:"; ls -la /usr/lib/containers/storage
-        echo "-- env: $(env | grep -E '^(CONTAINERS|STORAGE|XDG)' | tr '\n' ' ')"
-        command -v podman skopeo bootc
-        bootc --version
-        podman --root /var/lib/containers/storage images
-        skopeo inspect --no-tags "containers-storage:$image" | head -n 3
-        echo "-- skopeo with bootc's storage reference:"
-        ref="containers-storage:[overlay@/var/lib/containers/storage+/run/containers/storage:imagestore=/usr/lib/containers/storage,overlay.mountopt=nodev,metacopy=on]$image"
-        skopeo inspect --no-tags "$ref" | head -n 3
-        echo "-- without imagestore:"
-        skopeo inspect --no-tags "containers-storage:[overlay@/var/lib/containers/storage+/run/containers/storage:overlay.mountopt=nodev,metacopy=on]$image" | head -n 3
-        echo "-- images with the id:"
-        podman --root /var/lib/containers/storage images --no-trunc --format '{{.Id}} {{.Names}}'
-        echo "-- bootc install to-filesystem --help (source):"
-        bootc install to-filesystem --help | grep -i -B1 -A4 -E 'source|imgref|storage' | head -n 40
-        echo "-- who sets imagestore:"
-        grep -rIl "imagestore" /usr/lib/bootc /etc/containers /usr/share/containers /usr/lib/containers 2>/dev/null | head
-    } 2>&1 | head -n 80 || true
-fi
 echo ">> bootc install to-filesystem"
 bootc install to-filesystem \
     --source-imgref "${LABHF_SOURCE_IMGREF:-containers-storage:$image}" \

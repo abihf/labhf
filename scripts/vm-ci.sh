@@ -23,7 +23,7 @@ ssh-keygen -q -t ed25519 -N '' -f vm/ci-key
 mkdir -p /run/hostdev
 mountpoint -q /run/hostdev || mount -t devtmpfs devtmpfs /run/hostdev
 
-PODMAN=podman INSTALL_RUN_ARGS=${INSTALL_RUN_ARGS:---pid=host} INSTALL_DEV=/run/hostdev INSTALL_DEBUG=1 INSTALL_SOURCE_ARCHIVE=1 IMAGE=$IMAGE SSH_PUBKEY="$(cat vm/ci-key.pub)" \
+PODMAN=podman INSTALL_RUN_ARGS=${INSTALL_RUN_ARGS:---pid=host} INSTALL_DEV=/run/hostdev INSTALL_SOURCE_ARCHIVE=1 IMAGE=$IMAGE SSH_PUBKEY="$(cat vm/ci-key.pub)" \
     LUKS_PASSWORD=$luks ABI_PASSWORD=$luks scripts/vm-install.sh
 
 [[ -w /dev/kvm ]] || { echo "::error::no /dev/kvm: vm-run.sh needs KVM"; exit 1; }
@@ -65,7 +65,7 @@ check "composefs verity"     bash -c 'findmnt -no OPTIONS / | grep -q "verity=re
 check "state is mounted"     findmnt /sysroot/state
 check "lockdown"             bash -c 'grep -q "\[confidentiality\]" /sys/kernel/security/lockdown'
 check "SELinux enforcing"    bash -c '[[ $(getenforce) == Enforcing ]]'
-check "TPM present"          bash -c 'ls -l /dev/tpm* /sys/class/tpm 2>&1; cat /sys/class/tpm/tpm0/tpm_version_major 2>&1; dmesg 2>&1 | grep -i tpm | head -n 8; lsmod | grep -i tpm; test -c /dev/tpmrm0' 
+check "TPM present"          bash -c 'for i in $(seq 30); do test -c /dev/tpmrm0 && exit 0; sleep 2; done; ls -l /dev/tpm* /sys/class/tpm 2>&1; dmesg | grep -i tpm | head -n 8; exit 1' 
 check "no python3"           bash -c '! command -v python3'
 check "k3s node ready"       bash -c 'for i in $(seq 60); do kubectl get --raw /readyz >/dev/null 2>&1 && break; sleep 3; done; kubectl wait --for=condition=Ready node --all --timeout=300s'
 check "no SELinux denials"   bash -c '! ausearch --input-logs -m avc -ts boot 2>/dev/null | grep -q "avc:"'
