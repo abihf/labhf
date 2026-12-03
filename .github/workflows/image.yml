@@ -132,7 +132,7 @@ jobs:
       - name: Install QEMU and swtpm
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils swtpm socat openssh-client make fdisk dosfstools
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils swtpm socat openssh-client make fdisk dosfstools mtools kmod
 
       - name: Check runner compatibility
         run: scripts/ci-preflight.sh

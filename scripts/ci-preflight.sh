@@ -38,7 +38,12 @@ size=16M" | sfdisk -q "$f" || exit 1
 
 # the ESP is vfat: the kernel must mount it (vm-install.sh)
 echo "filesystems: $(awk '{print $NF}' /proc/filesystems | tr '\n' ' ')"
-sudo modprobe vfat 2>&1 | sed 's/^/modprobe vfat: /' || true
+# FAT needs the cp437 NLS table; see what this kernel has (modules, config)
+echo "kernel modules dir: $(ls /lib/modules 2>&1 | tr '\n' ' ')"
+echo "loaded nls/fat: $(grep -E 'nls|fat' /proc/modules | cut -d' ' -f1 | tr '\n' ' ')"
+for f in /proc/config.gz /boot/config-$(uname -r); do [[ -r $f ]] && { echo "config $f:"; (zcat -f "$f" | grep -E '^CONFIG_(NLS|FAT|VFAT|MSDOS_FS|EXFAT|FUSE_FS|CUSE|OVERLAY_FS)[A-Z0-9_]*=' | tr '\n' ' '); echo; break; }; done
+echo "nls files: $(find / -xdev -name 'nls_cp437*' 2>/dev/null | head -3 | tr '\n' ' ')"
+echo "fusefat/mtools: $(command -v fusefat mcopy mformat | tr '\n' ' ')"
 check "mount vfat" sudo bash -c '
     f=$(mktemp); d=$(mktemp -d); trap "umount $d 2>/dev/null; rmdir $d; rm -f $f" EXIT
     truncate -s 64M "$f"; mkfs.vfat -n T "$f" >/dev/null || exit 1
