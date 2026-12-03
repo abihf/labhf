@@ -121,6 +121,13 @@ mkdir -p "$mnt/state" "$mnt/boot"
 mount "/dev/mapper/$mapper" "$mnt/state"
 mount "$esp" "$mnt/boot"
 
+if [[ ${LABHF_DEBUG_STORAGE:-0} == 1 ]]; then
+    echo ">> debug: container storage as the installer sees it"
+    ls -la /var/lib/containers/storage 2>&1 | head -n 15
+    grep -vE '^\s*(#|$)' /etc/containers/storage.conf 2>&1 | head -n 20
+    command -v podman >/dev/null && podman images 2>&1 | head -n 10
+    command -v skopeo >/dev/null && skopeo inspect --no-tags "containers-storage:$image" 2>&1 | head -n 5
+fi
 echo ">> bootc install to-filesystem"
 bootc install to-filesystem \
     --source-imgref "containers-storage:$image" \

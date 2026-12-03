@@ -17,6 +17,8 @@ trap 'losetup -d "$loop"' EXIT
 # INSTALL_DEV: where the kernel's devtmpfs is (CI: /dev is a container tmpfs
 # where new loop partitions get no node, so CI mounts devtmpfs elsewhere)
 graphroot=$($PODMAN info --format '{{.Store.GraphRoot}}')
+echo "install: image $IMAGE, podman graphroot $graphroot"
+$PODMAN image ls --format '  {{.Repository}}:{{.Tag}} {{.ID}}' | head -n 10
 
 # The checkout's installer overrides the image's copy (no rebuild while iterating).
 $PODMAN run --rm $([[ -t 0 ]] && echo -it || echo -i) --privileged $INSTALL_RUN_ARGS --ipc=host \
@@ -30,6 +32,7 @@ $PODMAN run --rm $([[ -t 0 ]] && echo -it || echo -i) --privileged $INSTALL_RUN_
     -e LABHF_ABI_PASSWORD="${ABI_PASSWORD:-}" \
     -e LABHF_YES=1 \
     -e LABHF_VM_TEST=1 \
+    -e LABHF_DEBUG_STORAGE="${INSTALL_DEBUG:-0}" \
     "$IMAGE" labhf-install-disk "$loop"
 
 chown "${SUDO_UID:-0}:${SUDO_GID:-0}" vm/disk.raw
