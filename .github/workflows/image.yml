@@ -139,11 +139,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils swtpm socat openssh-client
-          # KVM for the runner user (hosted runners have /dev/kvm, root-only by default)
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
+          # no udev in the runner container: open /dev/kvm directly
+          [[ -e /dev/kvm ]] || { echo "::error::no /dev/kvm on this runner"; exit 1; }
+          sudo chmod 666 /dev/kvm
           ls -l /dev/kvm
 
       - name: Test in QEMU
