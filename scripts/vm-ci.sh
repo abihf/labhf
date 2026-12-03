@@ -18,7 +18,12 @@ mkdir -p vm
 rm -f vm/ci-key vm/ci-key.pub
 ssh-keygen -q -t ed25519 -N '' -f vm/ci-key
 
-PODMAN=podman INSTALL_RUN_ARGS=--pid=private IMAGE=$IMAGE SSH_PUBKEY="$(cat vm/ci-key.pub)" \
+# /dev of a container does not get nodes for new loop partitions: the real
+# devtmpfs (one instance for the whole kernel) does
+mkdir -p /run/hostdev
+mountpoint -q /run/hostdev || mount -t devtmpfs devtmpfs /run/hostdev
+
+PODMAN=podman INSTALL_RUN_ARGS=--pid=private INSTALL_DEV=/run/hostdev IMAGE=$IMAGE SSH_PUBKEY="$(cat vm/ci-key.pub)" \
     LUKS_PASSWORD=$luks ABI_PASSWORD=$luks scripts/vm-install.sh
 
 [[ -w /dev/kvm ]] || { echo "::error::no /dev/kvm: vm-run.sh needs KVM"; exit 1; }

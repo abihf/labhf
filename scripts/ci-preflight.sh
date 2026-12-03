@@ -26,6 +26,16 @@ check "tmpfs mount"       sudo bash -c 'd=$(mktemp -d) && mount -t tmpfs none "$
 [[ -e /dev/loop-control ]] && ok "/dev/loop-control" || bad "no /dev/loop-control"
 check "loop device"       sudo bash -c 'f=$(mktemp) && truncate -s 1M "$f" && l=$(losetup --show -f "$f") && losetup -d "$l"; rc=$?; rm -f "$f"; exit $rc'
 
+# partitions on a loop device get a device node (vm-install.sh, systemd-repart)
+check "loop partition nodes in devtmpfs" sudo bash -c '
+    d=/run/preflight-dev; f=$(mktemp); trap "umount $d 2>/dev/null; rmdir $d; rm -f $f" EXIT
+    truncate -s 64M "$f"; echo "label: gpt
+size=16M" | sfdisk -q "$f" || exit 1
+    mkdir -p $d && mount -t devtmpfs devtmpfs $d || exit 1
+    l=$(losetup --show -fP "$f") || exit 1
+    sleep 1; ok=1; [[ -b $d/${l#/dev/}p1 ]] || ok=0
+    losetup -d "$l"; (( ok ))'
+
 # tools the QEMU test uses
 for t in qemu-system-x86_64 qemu-img swtpm socat ssh ssh-keygen make podman; do
     command -v "$t" >/dev/null && ok "$t" || bad "$t not installed"
