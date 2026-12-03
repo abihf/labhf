@@ -11,7 +11,7 @@ loop=$(losetup --show -fP vm/disk.raw)
 trap 'losetup -d "$loop"' EXIT
 
 # The checkout's installer overrides the image's copy (no rebuild while iterating).
-$PODMAN run --rm -it --privileged --pid=host --ipc=host \
+$PODMAN run --rm $([[ -t 0 ]] && echo -it || echo -i) --privileged --pid=host --ipc=host \
     --security-opt label=type:unconfined_t \
     -v /var/lib/containers:/var/lib/containers -v /dev:/dev \
     -v "$PWD/rootfs/usr/bin/labhf-install-disk:/usr/bin/labhf-install-disk:ro" \

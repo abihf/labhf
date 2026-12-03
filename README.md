@@ -435,7 +435,10 @@ in the VM. `sudo bootc rollback && sudo reboot` returns to the previous image.
 
 [`.github/workflows/image.yml`](.github/workflows/image.yml) builds the sealed
 image on every push to `main`, weekly (Fedora/NVIDIA updates) and on demand,
-and pushes `ghcr.io/<owner>/labhf:{latest,YYYYMMDD,sha-<commit>}`. It runs
+and pushes `ghcr.io/<owner>/labhf:{latest,YYYYMMDD,sha-<commit>}`, after a QEMU
+smoke test ([`scripts/vm-ci.sh`](scripts/vm-ci.sh): install, boot with Secure
+Boot + swtpm, LUKS unlock, ssh, no failed units, k3s ready; a failure stops the
+push). It runs
 `make build` directly on the runner, with Ubuntu 26.04's podman installed by
 [`redhat-actions/podman-install`](https://github.com/redhat-actions/podman-install)
 (rootful, image storage on `/mnt`), via [`scripts/ci-build.sh`](scripts/ci-build.sh),

@@ -4,7 +4,9 @@
 # 3 extra disks for RAID5 testing. ssh: `ssh -p 2222 root@localhost`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${VM_MEM:=6G}" "${VM_CPUS:=4}" "${VM_GL:=1}"
+: "${VM_MEM:=6G}" "${VM_CPUS:=4}" "${VM_GL:=1}" "${VM_SERIAL:=mon:stdio}"
+# VM_QEMU_ARGS: extra qemu arguments (CI: -daemonize, -monitor ...)
+read -ra extra <<<"${VM_QEMU_ARGS:-}"
 nic=(-netdev "user,id=n0,hostfwd=tcp::2222-:22,hostfwd=tcp::6443-:6443"
      -device "virtio-net-pci,netdev=n0")
 # virgl (VM_GL=1): the guest render node gets real 3D. VM_GL=0: plain
@@ -40,4 +42,4 @@ exec qemu-system-x86_64 \
     -drive file=vm/raid3.qcow2,if=virtio \
     "${nic[@]}" \
     -device "$gpu" -display "$VM_DISPLAY" \
-    -serial mon:stdio
+    -serial "$VM_SERIAL" "${extra[@]}"

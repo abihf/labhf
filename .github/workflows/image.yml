@@ -99,7 +99,7 @@ jobs:
           EOF
           sudo podman info --format '{{.Store.GraphRoot}} {{.Store.GraphDriverName}}'
 
-      - name: Build and push
+      - name: Build
         env:
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -111,6 +111,33 @@ jobs:
           sudo --preserve-env=IMAGE_REPO,TAGS,REGISTRY_USER,REGISTRY_TOKEN,BUILD_LABELS \
             bash scripts/ci-build.sh
 
+      # boot the image before it is pushed: Secure Boot OVMF with our keys,
+      # swtpm, LUKS unlock, k3s (scripts/vm-ci.sh)
+      - name: Install QEMU and swtpm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils swtpm socat openssh-client
+          # KVM for the runner user (hosted runners have /dev/kvm, root-only by default)
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Test in QEMU
+        timeout-minutes: 30
+        run: |
+          make tools vm-vars PODMAN="sudo podman"   # sudo in PODMAN: the tools container runs as this user
+          sudo --preserve-env=PATH bash scripts/vm-ci.sh
+
+      - name: Push
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sudo --preserve-env=IMAGE_REPO,TAGS,REGISTRY_USER,REGISTRY_TOKEN \
+            bash scripts/ci-push.sh
+
       - name: Remove signing material
         if: always()
-        run: rm -rf keys
+        run: sudo rm -rf keys vm

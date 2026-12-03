@@ -1,10 +1,12 @@
 #!/usr/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# CI: build the sealed image and push it. Runs as root on the runner, with
+# CI: build the sealed image (localhost/labhf:ci); scripts/ci-push.sh pushes it
+# after the QEMU test (scripts/vm-ci.sh). Runs as root on the runner, with
 # podman from redhat-actions/podman-install (Ubuntu 26.04's podman 5.x).
 #
 # Env: IMAGE_REPO (ghcr.io/<owner>/labhf), TAGS (space separated),
 #      REGISTRY_USER, REGISTRY_TOKEN, BUILD_LABELS (extra --label flags).
+#      (TAGS is only used by ci-push.sh.)
 # Layer cache of the Containerfile stages: ${IMAGE_REPO}-cache (one tag per step).
 # Expects keys/db.key, keys/db.crt and keys/auth/*.auth in the checkout.
 set -euo pipefail
@@ -32,8 +34,3 @@ if podman run --rm -e NEEDLE="$needle" localhost/labhf:ci \
         sh -c 'grep -rlsF -m1 -e "$NEEDLE" /usr /etc /boot /var /opt 2>/dev/null' | grep -q .; then
     echo "::error::the Secure Boot db key was found in the image" >&2; exit 1
 fi
-
-for tag in $TAGS; do
-    # zstd: smaller than gzip; bootc pulls it (plain zstd, not zstd:chunked)
-    podman push --compression-format zstd localhost/labhf:ci "docker://${IMAGE_REPO}:${tag}"
-done
