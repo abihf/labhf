@@ -21,7 +21,7 @@ graphroot=$($PODMAN info --format '{{.Store.GraphRoot}}')
 # The checkout's installer overrides the image's copy (no rebuild while iterating).
 $PODMAN run --rm $([[ -t 0 ]] && echo -it || echo -i) --privileged $INSTALL_RUN_ARGS --ipc=host \
     --security-opt label=type:unconfined_t \
-    -v "$graphroot:/var/lib/containers" -v "${INSTALL_DEV:-/dev}:/dev" \
+    -v "$graphroot:/var/lib/containers/storage" -v "${INSTALL_DEV:-/dev}:/dev" \
     -v "$PWD/rootfs/usr/bin/labhf-install-disk:/usr/bin/labhf-install-disk:ro" \
     -e LABHF_IMAGE="$IMAGE" \
     -e LABHF_TARGET_IMGREF="${TARGET_IMGREF:-$IMAGE}" \
