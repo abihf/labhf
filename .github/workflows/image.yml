@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-26.04
+    runs-on: namespace-profile-labhf
     timeout-minutes: 240
     steps:
       # third-party code pinned by commit / digest: this job holds the db key
@@ -84,6 +84,14 @@ jobs:
       # Ubuntu 26.04's own podman (5.x); runs on the runner, no nested container
       - name: Install podman
         uses: redhat-actions/podman-install@4a5b244246ee7d71f896e53bbde9d98a503ddb9b # main, 2026-10-19 (after v1.1.1)
+
+      # podman's image storage lives on a Namespace cache volume: layers of the
+      # build (and the kmod/tools images) survive between runs.
+      # TODO: pin by commit like the other actions (this job holds the db key)
+      - name: Cache podman storage
+        uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          path: /mnt/containers
 
       # rootful (as the build ran before, as root in a privileged container):
       # image storage on /mnt, the disk checked above
