@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build the sealed labhf image and push it to ghcr.io/<owner>/labhf.
+# Build the sealed labhf image, test it in QEMU and push it to ghcr.io/<owner>/labhf.
+# Manual runs only test the pushed :latest unless "build" is ticked.
 #
 # Repository secrets (see README "CI: GitHub Actions"):
 #   SB_DB_KEY    keys/db.key  (Secure Boot db private key; PK/KEK stay offline)
@@ -14,6 +15,11 @@ on:
   schedule:
     - cron: '23 3 * * 1'   # weekly rebuild: Fedora, NVIDIA and security updates
   workflow_dispatch:
+    inputs:
+      build:
+        description: 'Build the image (off: test the already pushed :latest in QEMU, push nothing)'
+        type: boolean
+        default: false
   # No pull_request trigger: fork PRs get no secrets, and the db key must never
   # be exposed to code from a PR.
 
@@ -121,7 +127,18 @@ jobs:
           EOF
           sudo podman info --format '{{.Store.GraphRoot}} {{.Store.GraphDriverName}}'
 
+      # everything the later steps need, and a check that this runner can do it,
+      # before the build starts
+      - name: Install QEMU and swtpm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils swtpm socat openssh-client make
+
+      - name: Check runner compatibility
+        run: scripts/ci-preflight.sh
+
       - name: Build
+        if: github.event_name != 'workflow_dispatch' || inputs.build
         env:
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -133,17 +150,20 @@ jobs:
           sudo --preserve-env=IMAGE_REPO,TAGS,REGISTRY_USER,REGISTRY_TOKEN,BUILD_LABELS \
             bash scripts/ci-build.sh
 
+      # no build: test what was pushed last
+      - name: Pull latest image
+        if: github.event_name == 'workflow_dispatch' && !inputs.build
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sudo podman login ghcr.io -u "$REGISTRY_USER" --password-stdin <<<"$REGISTRY_TOKEN"
+          sudo podman pull "$IMAGE_REPO:latest"
+          sudo podman tag "$IMAGE_REPO:latest" localhost/labhf:ci
+          sudo podman logout ghcr.io || true
+
       # boot the image before it is pushed: Secure Boot OVMF with our keys,
       # swtpm, LUKS unlock, k3s (scripts/vm-ci.sh)
-      - name: Install QEMU and swtpm
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils swtpm socat openssh-client
-          # no udev in the runner container: open /dev/kvm directly
-          [[ -e /dev/kvm ]] || { echo "::error::no /dev/kvm on this runner"; exit 1; }
-          sudo chmod 666 /dev/kvm
-          ls -l /dev/kvm
-
       - name: Test in QEMU
         timeout-minutes: 30
         run: |
@@ -151,6 +171,7 @@ jobs:
           sudo --preserve-env=PATH bash scripts/vm-ci.sh
 
       - name: Push
+        if: github.event_name != 'workflow_dispatch' || inputs.build
         env:
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
