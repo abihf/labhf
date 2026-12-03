@@ -7,11 +7,12 @@
 # Env: IMAGE_REPO (ghcr.io/<owner>/labhf), TAGS (space separated),
 #      REGISTRY_USER, REGISTRY_TOKEN, BUILD_LABELS (extra --label flags).
 #      (TAGS is only used by ci-push.sh.)
-# Layer cache of the Containerfile stages: ${IMAGE_REPO}-cache (one tag per step).
+# Layer cache of the Containerfile stages: podman's local storage, kept between
+# runs by the workflow (nscloud-cache-action on /mnt/containers).
 # Expects keys/db.key, keys/db.crt and keys/auth/*.auth in the checkout.
 set -euo pipefail
 
-# logged in for the whole build: the layer cache lives in ghcr too
+# logged in for the whole build: the kmod base image lives in ghcr
 podman login ghcr.io -u "$REGISTRY_USER" --password-stdin <<<"$REGISTRY_TOKEN"
 trap 'podman logout ghcr.io >/dev/null 2>&1 || true' EXIT
 
@@ -23,10 +24,9 @@ trap 'podman logout ghcr.io >/dev/null 2>&1 || true' EXIT
 # never the key. A new base image digest invalidates everything after FROM.
 # The kmod base image (${IMAGE_REPO}-kmod:<kernel>, Containerfile.kmod) is
 # pulled, or built and pushed once per kernel.
-cache="${IMAGE_REPO}-cache"
 make build PODMAN=podman IMAGE=localhost/labhf:ci BUILD_ARGS="$BUILD_LABELS" \
     KMOD_REPO="${IMAGE_REPO}-kmod" KMOD_PUSH=1 KMOD_BUILD_ARGS="$BUILD_LABELS" \
-    TREE_BUILD_FLAGS="--layers --cache-from $cache --cache-to $cache"
+    TREE_BUILD_FLAGS="--layers"
 
 # the db key is a build secret only: make sure no copy of it is in the image
 needle=$(sed -n 2p keys/db.key)

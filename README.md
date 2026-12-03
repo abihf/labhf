@@ -444,9 +444,9 @@ push). It runs
 (rootful, image storage on `/mnt`), via [`scripts/ci-build.sh`](scripts/ci-build.sh),
 and fails if the db key turns up anywhere in the image.
 
-The layer cache of the `Containerfile` build (up to `rootfs`) is kept in
-`ghcr.io/<owner>/labhf-cache` (`--cache-from`/`--cache-to`, one tag per build
-step), so a run only rebuilds the steps whose inputs changed. Each app is its
+The layer cache of the `Containerfile` build (up to `rootfs`) is podman's local
+storage (`/mnt/containers`), kept between runs by `namespacelabs/nscloud-cache-action`
+on the Namespace runner, so a run only rebuilds the steps whose inputs changed. Each app is its
 own stage, and each step mounts only the scripts it runs: editing
 `finalize.sh` keeps the dnf, NVIDIA, k3s and dashboard layers. Downloads are
 `ADD --checksum` in `FROM scratch` stages, so they survive a new base image.
@@ -466,9 +466,7 @@ the modules are only rebuilt
 when one of those (or `FALCO_DRIVER_VERSION`) changes. Local builds remember RPM Fusion's
 answer for 12 hours in `out/nvidia-version` (delete it to ask again, or pin a
 version with `make build NVIDIA_VERSION=3:620.73.04-1.fc45`). Package updates that land without a new base image wait for the next
-one. Keep the `labhf-cache`
-package private, and prune old tags now and then; the dnf download cache
-(`--mount=type=cache`) is not part of it.
+one. The dnf download cache (`--mount=type=cache`) lives in the same storage.
 
 Signing needs three repository secrets. Only the **db** key goes to GitHub;
 `PK.key`/`KEK.key` stay offline:

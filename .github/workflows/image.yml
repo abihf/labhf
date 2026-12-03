@@ -106,11 +106,13 @@ jobs:
           graphroot = "/mnt/containers"
           EOF
           # Namespace runners are containers: keyctl is denied (crun "create
-          # keyring: Operation not permitted") and /sys/fs/cgroup is read-only
+          # keyring: Operation not permitted"), /sys/fs/cgroup and /proc/sys are read-only
           sudo tee /etc/containers/containers.conf >/dev/null <<'EOF'
           [containers]
           keyring = false
           cgroups = "disabled"
+          # default is net.ipv4.ping_group_range=0 0: /proc/sys is read-only here
+          default_sysctls = []
           EOF
           sudo podman info --format '{{.Store.GraphRoot}} {{.Store.GraphDriverName}}'
 
