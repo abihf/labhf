@@ -134,7 +134,18 @@ if [[ ${LABHF_DEBUG_STORAGE:-0} == 1 ]]; then
         command -v podman skopeo bootc
         bootc --version
         podman --root /var/lib/containers/storage images
-        skopeo inspect --no-tags "containers-storage:$image" | head -n 5
+        skopeo inspect --no-tags "containers-storage:$image" | head -n 3
+        echo "-- skopeo with bootc's storage reference:"
+        ref="containers-storage:[overlay@/var/lib/containers/storage+/run/containers/storage:imagestore=/usr/lib/containers/storage,overlay.mountopt=nodev,metacopy=on]$image"
+        skopeo inspect --no-tags "$ref" | head -n 3
+        echo "-- without imagestore:"
+        skopeo inspect --no-tags "containers-storage:[overlay@/var/lib/containers/storage+/run/containers/storage:overlay.mountopt=nodev,metacopy=on]$image" | head -n 3
+        echo "-- images with the id:"
+        podman --root /var/lib/containers/storage images --no-trunc --format '{{.Id}} {{.Names}}'
+        echo "-- bootc install to-filesystem --help (source):"
+        bootc install to-filesystem --help | grep -i -B1 -A4 -E 'source|imgref|storage' | head -n 40
+        echo "-- who sets imagestore:"
+        grep -rIl "imagestore" /usr/lib/bootc /etc/containers /usr/share/containers /usr/lib/containers 2>/dev/null | head
     } 2>&1 | head -n 80 || true
 fi
 echo ">> bootc install to-filesystem"
