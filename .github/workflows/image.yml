@@ -121,7 +121,7 @@ jobs:
           EOF
           sudo podman info --format '{{.Store.GraphRoot}} {{.Store.GraphDriverName}}'
           # is the storage on the cache volume? (cache hit: it starts non-empty)
-          findmnt -T /mnt/containers; ls -la /mnt/containers | head; du -sh /mnt/containers
+          findmnt -T /mnt/containers; sudo ls -la /mnt/containers | head; sudo du -sh /mnt/containers
 
       - name: Check runner compatibility
         run: scripts/ci-preflight.sh build
@@ -148,7 +148,7 @@ jobs:
 
       - name: Cache volume usage
         if: always()
-        run: findmnt -T /mnt/containers; du -sh /mnt/containers; ls -la /cache 2>&1 | head
+        run: findmnt -T /mnt/containers; sudo du -sh /mnt/containers; sudo ls -la /cache 2>&1 | head
 
       - name: Remove signing material
         if: always()
