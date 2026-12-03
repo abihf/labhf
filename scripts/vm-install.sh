@@ -20,6 +20,15 @@ graphroot=$($PODMAN info --format '{{.Store.GraphRoot}}')
 echo "install: image $IMAGE, podman graphroot $graphroot"
 $PODMAN image ls --format '  {{.Repository}}:{{.Tag}} {{.ID}}' | head -n 10
 
+# INSTALL_SOURCE_ARCHIVE=1: hand bootc the image as an OCI archive instead of
+# letting it look in containers-storage (CI: bootc does not find the image there)
+src_args=()
+if [[ ${INSTALL_SOURCE_ARCHIVE:-0} == 1 ]]; then
+    $PODMAN save --format oci-archive -o vm/labhf-src.oci "$IMAGE"
+    src_args=(-v "$PWD/vm/labhf-src.oci:/run/labhf-src.oci:ro" -e LABHF_SOURCE_IMGREF=oci-archive:/run/labhf-src.oci)
+    trap 'losetup -d "$loop"; rm -f vm/labhf-src.oci' EXIT
+fi
+
 # The checkout's installer overrides the image's copy (no rebuild while iterating).
 $PODMAN run --rm $([[ -t 0 ]] && echo -it || echo -i) --privileged $INSTALL_RUN_ARGS --ipc=host \
     --security-opt label=type:unconfined_t \
@@ -30,6 +39,7 @@ $PODMAN run --rm $([[ -t 0 ]] && echo -it || echo -i) --privileged $INSTALL_RUN_
     -e LABHF_SSH_PUBKEY="${SSH_PUBKEY:-}" \
     -e LABHF_LUKS_PASSWORD="${LUKS_PASSWORD:-}" \
     -e LABHF_ABI_PASSWORD="${ABI_PASSWORD:-}" \
+    "${src_args[@]}" \
     -e LABHF_YES=1 \
     -e LABHF_VM_TEST=1 \
     -e LABHF_DEBUG_STORAGE="${INSTALL_DEBUG:-0}" \

@@ -12,6 +12,7 @@
 #
 # Options (env):
 #   LABHF_IMAGE         image ref in local containers-storage (required)
+#   LABHF_SOURCE_IMGREF install from this skopeo ref instead of containers-storage:$image (CI: oci-archive)
 #   LABHF_TARGET_IMGREF where `bootc upgrade` pulls from (default: LABHF_IMAGE)
 #   LABHF_SSH_PUBKEY    public key installed for abi (root has no ssh login)
 #   LABHF_ABI_PASSWORD  password for user abi (sudo); prompted if unset
@@ -150,7 +151,7 @@ if [[ ${LABHF_DEBUG_STORAGE:-0} == 1 ]]; then
 fi
 echo ">> bootc install to-filesystem"
 bootc install to-filesystem \
-    --source-imgref "containers-storage:$image" \
+    --source-imgref "${LABHF_SOURCE_IMGREF:-containers-storage:$image}" \
     --target-imgref "$target_imgref" \
     --bootloader=systemd \
     --composefs-backend \
