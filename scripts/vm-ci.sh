@@ -26,7 +26,13 @@ dump() { echo "--- serial"; tail -n 60 vm/serial.log 2>/dev/null || true; echo "
 trap 'echo quit | socat - UNIX-CONNECT:vm/mon >/dev/null 2>&1 || true' EXIT
 
 rm -f vm/mon vm/serial.log
-VM_GL=0 VM_DISPLAY=none VM_SERIAL=file:vm/serial.log VM_CPUS=4 VM_MEM=6G \
+# guest size: 6G / 4 CPUs, less on a small runner (leave 1G for the host)
+host_mb=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
+vm_mb=$(( host_mb > 7168 ? 6144 : host_mb - 1024 ))
+echo "host: $(nproc) CPUs, ${host_mb}M; guest: $(( $(nproc) < 4 ? $(nproc) : 4 )) CPUs, ${vm_mb}M"
+(( vm_mb >= 3072 )) || echo "::warning::runner has little memory (${host_mb}M): the VM may be too slow or run out"
+VM_GL=0 VM_DISPLAY=none VM_SERIAL=file:vm/serial.log VM_MEM=${vm_mb}M \
+VM_CPUS=$(( $(nproc) < 4 ? $(nproc) : 4 )) \
 VM_QEMU_ARGS="-daemonize -monitor unix:vm/mon,server,nowait" scripts/vm-run.sh
 
 # the prompt is on the (virtual) screen only: wait, then type
