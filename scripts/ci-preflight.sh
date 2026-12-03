@@ -7,7 +7,7 @@ set -uo pipefail
 fail=0
 ok()  { echo "ok   $*"; }
 bad() { echo "::error::runner: $*"; fail=1; }
-check() { local name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
+check() { local name=$1 out; shift; if out=$("$@" 2>&1); then ok "$name"; else bad "$name"; printf '%s\n' "$out" | tail -n 15 | sed 's/^/     | /'; fi; }
 
 echo "kernel: $(uname -r); virt: $(systemd-detect-virt 2>/dev/null || echo unknown); cpus: $(nproc); mem: $(free -g | awk '/Mem:/{print $2}')G"
 grep -E 'Cap(Eff|Bnd)' /proc/self/status | sed 's/^/self /'
@@ -37,7 +37,7 @@ size=16M" | sfdisk -q "$f" || exit 1
     losetup -d "$l"; (( ok ))'
 
 # tools the QEMU test uses
-for t in qemu-system-x86_64 qemu-img swtpm socat ssh ssh-keygen make podman; do
+for t in qemu-system-x86_64 qemu-img swtpm socat ssh ssh-keygen make podman sfdisk; do
     command -v "$t" >/dev/null && ok "$t" || bad "$t not installed"
 done
 
