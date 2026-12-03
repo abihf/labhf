@@ -433,16 +433,28 @@ in the VM. `sudo bootc rollback && sudo reboot` returns to the previous image.
 
 ### CI: GitHub Actions → ghcr.io
 
-[`.github/workflows/image.yml`](.github/workflows/image.yml) builds the sealed
-image on every push to `main`, weekly (Fedora/NVIDIA updates) and on demand,
-and pushes `ghcr.io/<owner>/labhf:{latest,YYYYMMDD,sha-<commit>}`, after a QEMU
-smoke test ([`scripts/vm-ci.sh`](scripts/vm-ci.sh): install, boot with Secure
-Boot + swtpm, LUKS unlock, ssh, no failed units, k3s ready; a failure stops the
-push). It runs
-`make build` directly on the runner, with Ubuntu 26.04's podman installed by
-[`redhat-actions/podman-install`](https://github.com/redhat-actions/podman-install)
-(rootful, image storage on `/mnt`), via [`scripts/ci-build.sh`](scripts/ci-build.sh),
-and fails if the db key turns up anywhere in the image.
+[`.github/workflows/image.yml`](.github/workflows/image.yml) has two jobs. It runs
+on every push to `main`, weekly (Fedora/NVIDIA updates) and on demand; a manual
+run only tests the pushed `:latest` unless its `build` input is ticked.
+
+1. **build** (Namespace runner `namespace-profile-labhf;container.privileged=true`):
+   `make build` directly on the runner, with Ubuntu 26.04's podman installed by
+   [`redhat-actions/podman-install`](https://github.com/redhat-actions/podman-install)
+   (rootful, image storage on a Namespace cache volume at `/mnt/containers`), via
+   [`scripts/ci-build.sh`](scripts/ci-build.sh). It fails if the db key turns up
+   anywhere in the image, then pushes `ghcr.io/<owner>/labhf:sha-<commit>` only.
+   The runner is a container: `scripts/ci-preflight.sh build` checks it can run
+   podman (privileged, mounts, `RUN` steps, network), and the workflow writes a
+   `containers.conf` without keyring, cgroups, sysctls and netavark (not usable
+   there).
+2. **test** (GitHub-hosted `ubuntu-26.04`: the Namespace kernel has no FAT
+   codepage, so it cannot mount the ESP, and a full kernel and `/dev/kvm` are
+   needed): boots that image in QEMU
+   ([`scripts/vm-ci.sh`](scripts/vm-ci.sh): install from an OCI archive, Secure
+   Boot with the db certificate + swtpm, LUKS unlock typed through the QEMU
+   monitor, ssh, no failed units, TPM, SELinux, k3s ready). Only then it copies
+   the other tags (`latest`, `YYYYMMDD`, or the branch name) onto the tested
+   digest. It only gets the public `SB_DB_CRT`, never the signing key.
 
 The layer cache of the `Containerfile` build (up to `rootfs`) is podman's local
 storage (`/mnt/containers`), kept between runs by `namespacelabs/nscloud-cache-action`
