@@ -1,0 +1,18 @@
+# Kata Containers runtime for k3s's containerd (config version 3). Linked into
+# /var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/ (tmpfiles.d),
+# which k3s's generated config imports. Pods use it with
+# runtimeClassName: kata (RuntimeClass in k3s-manifests/kata.yaml).
+# No ConfigPath: the shim reads /etc/kata-containers/runtime-rs/configuration.toml
+# if present (machine-local), else the image's
+# /usr/share/defaults/kata-containers/runtime-rs/configuration.toml.
+version = 3
+
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.kata]
+  runtime_type = "io.containerd.kata.v2"
+  runtime_path = "/usr/bin/containerd-shim-kata-v2"
+  # privileged containers get no host devices: Kata would hot-plug them
+  # into the VM (the guest /dev stays minimal too)
+  privileged_without_host_devices = true
+  # pods may set io.katacontainers.* annotations; the config's
+  # enable_annotations still limits which hypervisor settings they can change
+  pod_annotations = ["io.katacontainers.*"]

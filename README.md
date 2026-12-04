@@ -17,6 +17,7 @@ Immutable, sealed homelab OS built with [bootc](https://bootc.dev) on Fedora.
 | VPN | WireGuard: in-kernel module (Fedora, signed) + `wireguard-tools` (`wg`); `wg0` as a networkd `.netdev` (or `wg-quick`) |
 | SELinux | Fedora targeted policy, enforcing; `container-selinux` + `k3s-selinux` |
 | k3s + NVIDIA | static k3s binary, `nvidia-container-toolkit`; k3s auto-registers the `nvidia` runtime; RuntimeClass + device plugin auto-deployed |
+| VM-isolated pods | Kata Containers (runtime-rs) + Cloud Hypervisor: `runtimeClassName: kata`; memory hotplug + free page reporting, so the VM grows on demand and hands freed memory back; see [Kata Containers](#kata-containers-vm-isolated-pods) |
 | Falco | db-signed `falco.ko` (kmod driver; the eBPF drivers can't read kernel memory under `lockdown=confidentiality`), loaded at boot; Falco itself deployed in k3s, pinned to that module's release; see [Falco in k3s](#falco-in-k3s) |
 | Users | `abi` (uid 1000) admin via `/etc/sudoers.d/50-abi`, password + SSH key set by `labhf-install-disk`; `gui` (uid 2000) runs the dashboard |
 | Dashboard | user `gui` (uid 2000) auto-logins on tty1 → `labhf-gui`: picks the AMD iGPU (not the NVIDIA), `cage` + `wlr-randr` (HDMI-A-1 rotated 90°) + [home-dashboard](https://github.com/abihf/home-dashboard) (a pinned release; native Wayland, OpenGL ES; no network); backgrounds in `/var/lib/home-dashboard/bg`, settings in `/etc/labhf/home-dashboard.env` |
@@ -31,7 +32,7 @@ build/                 scripts run inside build stages
 rootfs/                files copied into the image
   usr/lib/bootc/kargs.d/      kernel args → baked into the signed UKI
   usr/lib/labhf/repart.d/     disk layout (systemd-repart, used by labhf-install-disk)
-  usr/bin/labhf-*             install-disk, enroll-tpm, pcrlock, setup-raid
+  usr/bin/labhf-*             install-disk, enroll-tpm, pcrlock, setup-raid, blockdev
 scripts/               host scripts (keys, OVMF vars, QEMU, CI build)
 .github/workflows/     CI: build + push to ghcr.io
 keys/                  Secure Boot keys (git-ignored, back them up!)
@@ -223,6 +224,113 @@ Don't install Falco with `helm` by hand: that brings back the mismatch the
 pinning avoids. To not run Falco on a machine, put `disable: [labhf-falco]` in
 a file in `/etc/rancher/k3s/config.yaml.d/` and restart k3s: it uninstalls the
 chart (the module stays loaded, idle).
+
+### Kata Containers (VM-isolated pods)
+
+Pods with `runtimeClassName: kata` run in their own Cloud Hypervisor VM, with
+Kata's own guest kernel. The image installs Kata's runtime-rs shim,
+`cloud-hypervisor`, `virtiofsd`, the guest kernel and the guest rootfs from
+the upstream `kata-static` release (`ADD --checksum`, `build/kata.sh`: only the
+CLH pieces of the 1G tarball). Fedora's kata RPM is QEMU-only, and Fedora has no
+cloud-hypervisor package. k3s's containerd gets a `kata` handler from
+`/usr/share/labhf/containerd/kata.toml`, linked into
+`/var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/` (tmpfiles.d),
+and a `kata` RuntimeClass is auto-deployed (`k3s-manifests/kata.yaml`, with
+256Mi/250m pod overhead for the VMM, virtiofsd and the guest).
+Cloud Hypervisor and virtiofsd run as `container_kvm_t` with the pod's MCS
+label.
+
+Memory is dynamic: the VM boots with 2 GiB and gets each container's limits
+hot-added (`static_sandbox_resource_mgmt = false`). Memory the guest frees
+goes back to the host (virtio-balloon free page reporting,
+`reclaim_guest_freed_memory = true`), and the guest's mem-agent evicts cold
+page cache so idle cache is freed too. In the QEMU VM, 1 GiB allocated and
+freed in a pod took cloud-hypervisor's RSS from 206 to 1232 and back to
+214 MB within about 10 s.
+
+Firecracker is not included: under Kata it has no memory hotplug (the VM
+gets its whole size at boot) and no virtio-fs (no folder volumes).
+
+What changes for a pod under Kata:
+
+- Folder volumes (hostPath, local-path PVCs, configMaps, secrets) reach
+  the VM over virtio-fs (with `--xattr`, so file capabilities work). Root in
+  the guest is root on those folders, so keep hostPaths under `/home` or
+  `/media` (both `nosuid,nodev`): local-path PVCs under `/var` are not.
+- emptyDirs are guest-local disks (`emptydir_mode = "block-plain"`: a sparse
+  image, ext4 in the guest), not host folders: overlayfs (docker or buildkit
+  data) can't use virtio-fs as its upper dir, and Unix sockets bound on
+  virtio-fs can't be reached from the pod's other containers.
+  `medium: Memory` emptyDirs are tmpfs in the guest. **Docker's data dir must
+  be an emptyDir or a [block volume](#block-volumes-labhf-blockdev), not a
+  folder PVC**.
+- A VM can't grow past the host's RAM: 2 GiB plus the sum of the pod's
+  memory limits must fit, or the container fails to start
+  (`requested memory ... is greater than maximum allowed`).
+- `privileged: true` gives all capabilities inside the VM but no devices (not
+  the host's, which Kata would otherwise hot-plug into the VM). Rootless
+  dind needs `/dev/net/tun` and doesn't get it. Run rootful `docker:dind`
+  instead: the VM is the boundary. A pod with a privileged container loses
+  SELinux confinement around its VMM: cloud-hypervisor and virtiofsd then
+  run as `container_runtime_t` instead of `container_kvm_t:<MCS>`.
+  Non-privileged dind (all capabilities, writable cgroups) didn't stay up.
+- PodSecurity `baseline` still flags privileged containers and hostPaths:
+  it doesn't know the pod runs in a VM.
+
+#### Block volumes (`labhf-blockdev@`)
+
+For a disk a pod keeps across restarts (docker's data dir, a database),
+`labhf-blockdev@NAME.service` attaches a sparse image file on the encrypted
+state volume (`/var/lib/labhf/blockdev/NAME.img`, formatted ext4 when it is
+created) to a loop device with a fixed path, before k3s starts. A static
+local PV with `volumeMode: Block` points at that path, and under Kata the
+device reaches the VM as its own virtio-blk disk: no virtio-fs, no LVM, and no
+repartitioning. The loop device uses direct I/O (no host page cache for it)
+and passes discard through, so space a pod frees (`mount -o discard`, or
+`fstrim`) goes back to the host (500 MB written and deleted in the VM test:
+the file went 70M → 570M → 70M).
+
+```bash
+sudo install -d /etc/labhf/blockdev
+echo SIZE=50G | sudo tee /etc/labhf/blockdev/opencode-docker.env   # default 50G
+sudo systemctl enable --now labhf-blockdev@opencode-docker.service
+ls -l /dev/disk/by-loop-ref/labhf-opencode-docker                  # the PV's path
+```
+
+```yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: opencode-docker}
+spec:
+  capacity: {storage: 50Gi}
+  volumeMode: Block
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: opencode, name: opencode-docker}
+  local: {path: /dev/disk/by-loop-ref/labhf-opencode-docker}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: kubernetes.io/hostname, operator: In, values: [home]}
+```
+
+The pod takes it with `volumeDevices` (`devicePath: /dev/docker-data`)
+instead of `volumeMounts` and mounts it itself, which needs a privileged
+container: `mount -o discard /dev/docker-data /var/lib/docker`. Only one pod
+may mount it at a time (ReadWriteOnce; `strategy: Recreate` for a
+Deployment). A larger `SIZE` grows the image on the next start of the unit
+(`systemctl restart` while no pod uses it), and `resize2fs` in the pod grows
+the filesystem. The image is never shrunk. Deleting the PV leaves the image
+file: remove it by hand.
+
+Settings: a machine-local `/etc/kata-containers/runtime-rs/configuration.toml`
+replaces `/usr/share/defaults/kata-containers/runtime-rs/configuration.toml`
+(the shim reads `/etc` first; copy the image's file and edit it), for new pods.
+To bump Kata: `KATA_VERSION` and `KATA_SHA256` (the release's
+`kata-static-<version>-amd64.tar.zst` digest) in the Containerfile.
+`build/kata.sh` fails if a setting it changes is missing from the new config.
 
 ### Firewall
 

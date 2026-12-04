@@ -15,7 +15,7 @@
 #   falco-build     Falco's kmod: prebuilt if Falco has one for KVER, else compiled
 #   falco-sign      signs it
 #   falco-manifest  HelmChart for k3s, pinned to the Falco release of that module
-#   k3s, home-dashboard   one per downloaded app (ADD --checksum), files in /out
+#   k3s, kata, home-dashboard   one per downloaded app (ADD --checksum), files in /out
 #   packages        all dnf work
 #   rootfs          packages + apps, config overlay, initramfs, directory
 #                   mtimes pinned (the last stage here)
@@ -183,6 +183,23 @@ RUN --network=none \
     --mount=type=bind,from=k3s-src,target=/in \
     bash /ctx/k3s.sh
 
+# Kata Containers: runtime-rs + Cloud Hypervisor from the upstream static
+# release (Fedora's kata RPM is QEMU-only, Fedora has no cloud-hypervisor);
+# only the CLH pieces are kept (build/kata.sh)
+FROM scratch AS kata-src
+ARG KATA_VERSION=4.4.0
+ARG KATA_SHA256=ccbc0cbc591089d0c57012b78da64b23ef43e0bac0f869dc7bfebe8588c33986
+ADD --link --checksum=sha256:${KATA_SHA256} \
+    https://github.com/kata-containers/kata-containers/releases/download/${KATA_VERSION}/kata-static-${KATA_VERSION}-amd64.tar.zst \
+    /kata.tar.zst
+
+FROM base AS kata
+RUN --network=none \
+    --mount=type=bind,source=build/kata.sh,target=/ctx/kata.sh \
+    --mount=type=bind,from=kata-src,target=/in \
+    --mount=type=tmpfs,target=/tmp \
+    bash /ctx/kata.sh
+
 # the native dashboard the kiosk runs under cage (github.com/abihf/home-dashboard)
 FROM scratch AS home-dashboard-src
 ARG HOME_DASHBOARD_VERSION=v0.1.0
@@ -233,6 +250,7 @@ RUN --mount=type=bind,source=build/packages.sh,target=/ctx/build/packages.sh \
 FROM packages AS rootfs
 COPY --link --from=k3s /out/ /
 COPY --link --from=home-dashboard /out/ /
+COPY --link --from=kata /out/ /
 # signed falco.ko (depmod: finalize.sh)
 COPY --link --from=falco-sign /out/rootfs/ /
 COPY --link --from=falco-manifest /out/ /

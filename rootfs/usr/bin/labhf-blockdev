@@ -1,0 +1,72 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Loop block devices for k3s Block PVs (local PV, volumeMode: Block), backed by
+# sparse image files on the encrypted state volume. Run by
+# labhf-blockdev@NAME.service; by hand:
+#
+#   labhf-blockdev attach NAME   create /var/lib/labhf/blockdev/NAME.img if
+#                                missing (SIZE, default 50G; formatted with FS,
+#                                default ext4, labelled NAME; FS=none: left
+#                                blank), grow it if SIZE is larger, attach it
+#                                to a loop device
+#   labhf-blockdev detach NAME   detach it (lazily, if a pod still uses it)
+#
+# The device keeps one path, whichever /dev/loopN it gets:
+#   /dev/disk/by-loop-ref/labhf-NAME   (udev, from losetup --loop-ref)
+# That is the PV's spec.local.path. Under Kata the device is hot-plugged into
+# the VM as a virtio-blk disk, and the pod mounts it (by device, e.g.
+# volumeDevices devicePath /dev/docker-data); the host only formats a new
+# image and never mounts it. Direct I/O (no host page cache for the image) and
+# discard (the pod's fstrim punches holes back into the sparse file).
+# The image is never shrunk; after growing, resize the filesystem in the pod.
+set -euo pipefail
+
+die() { echo "error: $*" >&2; exit 1; }
+(( $# == 2 )) || die "usage: labhf-blockdev attach|detach NAME"
+cmd=$1 name=$2
+[[ $name =~ ^[a-z0-9][a-z0-9-]{0,50}$ ]] || die "bad name: $name (a-z 0-9 -)"
+dir=/var/lib/labhf/blockdev
+img=$dir/$name.img
+ref=labhf-$name
+link=/dev/disk/by-loop-ref/$ref
+
+attached() { losetup --noheadings --output NAME --associated "$img" 2>/dev/null; }
+
+case $cmd in
+attach)
+    size=$(numfmt --from=iec "${SIZE:-50G}") || die "bad SIZE: ${SIZE:-}"
+    umask 077
+    install -d -m 0700 "$dir"
+    if [[ ! -e $img ]]; then
+        fs=${FS:-ext4}
+        truncate -s "$size" "$img.new"
+        case $fs in
+        none) ;;
+        ext4) mkfs.ext4 -q -F -L "${name:0:16}" -E nodiscard "$img.new" ;;
+        *) rm -f "$img.new"; die "bad FS: $fs (ext4, none)" ;;
+        esac
+        mv "$img.new" "$img"
+        echo "created $img ($(numfmt --to=iec "$size"), sparse, $fs)"
+    elif (( size > $(stat -c %s "$img") )); then
+        truncate -s "$size" "$img"
+        echo "grew $img to $(numfmt --to=iec "$size")"
+    fi
+    dev=$(attached | head -n1)
+    if [[ -n $dev ]]; then
+        losetup --set-capacity "$dev"
+        echo "$img already on $dev"
+    else
+        dev=$(losetup --find --show --direct-io=on --loop-ref "$ref" "$img")
+        echo "$img on $dev"
+    fi
+    udevadm wait --timeout=30 "$link"
+    echo "$link -> $(readlink -f "$link")"
+    ;;
+detach)
+    for dev in $(attached); do
+        losetup --detach "$dev"
+        echo "detached $dev"
+    done
+    ;;
+*) die "usage: labhf-blockdev attach|detach NAME" ;;
+esac

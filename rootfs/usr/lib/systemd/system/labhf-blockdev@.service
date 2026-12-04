@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Loop block device /dev/disk/by-loop-ref/labhf-%i for a k3s Block PV, backed by
+# /var/lib/labhf/blockdev/%i.img (labhf-blockdev). Machine-local:
+#   /etc/labhf/blockdev/%i.env   SIZE=50G (default; only ever grown)
+#                                FS=ext4 (default; none: blank) for a new image
+#   systemctl enable --now labhf-blockdev@%i.service
+[Unit]
+Description=Loop block device %i for k3s
+Documentation=file:/usr/bin/labhf-blockdev
+After=local-fs.target systemd-udevd.service
+Before=k3s.service
+RequiresMountsFor=/var/lib/labhf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/etc/labhf/blockdev/%i.env
+ExecStart=/usr/bin/labhf-blockdev attach %i
+ExecStop=/usr/bin/labhf-blockdev detach %i
+
+[Install]
+WantedBy=multi-user.target
