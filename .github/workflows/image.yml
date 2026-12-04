@@ -197,10 +197,26 @@ jobs:
           touch keys/db.key   # only a make prerequisite: the private key is not available here
           openssl x509 -in keys/db.crt -noout -subject -enddate
 
+      - name: Cache apt packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/apt-archives
+          key: apt-${{ runner.os }}-${{ hashFiles('.github/workflows/image.yml') }}
+          restore-keys: apt-${{ runner.os }}-
+
       - name: Install QEMU and swtpm
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils swtpm socat openssh-client make fdisk dosfstools skopeo
+          # azure.archive.ubuntu.com is throttled to ~35 kB/s on the runners;
+          # use the main mirror, and keep the .debs in a cache we can restore
+          sudo sed -i 's#http://azure.archive.ubuntu.com/ubuntu#http://archive.ubuntu.com/ubuntu#g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
+          mkdir -p ~/apt-archives/partial
+          APT="-o Dir::Cache::archives=$HOME/apt-archives -o Acquire::Retries=3"
+          sudo apt-get $APT update
+          sudo apt-get $APT install -y --no-install-recommends qemu-system-x86 qemu-utils swtpm socat openssh-client make fdisk dosfstools skopeo
+          # leave only files the cache action (runner user) can read and save
+          sudo rm -rf ~/apt-archives/partial ~/apt-archives/lock
+          sudo chown -R "$USER" ~/apt-archives
           # KVM for the runner user (/dev/kvm is root-only by default)
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
