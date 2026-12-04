@@ -93,6 +93,12 @@ jobs:
         run: |
           podman --version
           sudo mkdir -p /mnt/containers /etc/containers
+          # the runner's / is overlayfs and podman's overlay driver does not run
+          # on it: an ext4 image on a loop device (sparse, 50G of the 63G)
+          sudo truncate -s 50G /mnt/containers.img
+          sudo mkfs.ext4 -q -F /mnt/containers.img
+          sudo mount -o loop /mnt/containers.img /mnt/containers
+          df -h /mnt/containers
           sudo tee /etc/containers/storage.conf >/dev/null <<'EOF'
           [storage]
           driver = "overlay"
