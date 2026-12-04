@@ -257,13 +257,15 @@ What changes for a pod under Kata:
   the VM over virtio-fs (with `--xattr`, so file capabilities work). Root in
   the guest is root on those folders, so keep hostPaths under `/home` or
   `/media` (both `nosuid,nodev`): local-path PVCs under `/var` are not.
-- emptyDirs are guest-local disks (`emptydir_mode = "block-plain"`: a sparse
-  image, ext4 in the guest), not host folders: overlayfs (docker or buildkit
-  data) can't use virtio-fs as its upper dir, and Unix sockets bound on
-  virtio-fs can't be reached from the pod's other containers.
-  `medium: Memory` emptyDirs are tmpfs in the guest. **Docker's data dir must
-  be an emptyDir or a [block volume](#block-volumes-labhf-blockdev), not a
-  folder PVC**.
+- emptyDirs are host folders over virtio-fs too (Kata's default
+  `emptydir_mode = "shared-fs"`), world-writable as under runc. Two things
+  don't work on virtio-fs: overlayfs as its upper dir (docker or buildkit
+  data), and a Unix socket one container binds being reached from another.
+  Put sockets in a `medium: Memory` emptyDir (tmpfs in the guest). **Docker's
+  data dir must be a [block volume](#block-volumes-labhf-blockdev)** (or a
+  Memory emptyDir, if it fits in RAM). `emptydir_mode = "block-plain"` (an
+  ext4 disk per emptyDir) fixes both but makes each emptyDir root:root 0755,
+  so non-root pods need `fsGroup`.
 - A VM can't grow past the host's RAM: 2 GiB plus the sum of the pod's
   memory limits must fit, or the container fails to start
   (`requested memory ... is greater than maximum allowed`).

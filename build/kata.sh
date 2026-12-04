@@ -65,12 +65,12 @@ install -D -m 0644 "$x$src/VERSION" /out/usr/share/kata-containers/VERSION
 #    and compacts memory, so idle cache gets freed (and then reported) too
 #  - virtiofsd --xattr: shared folders and container rootfs carry xattrs, so
 #    file capabilities work (newuidmap, ping, ...) and overlay metadata stays
-#  - emptydir_mode = "block-plain": each emptyDir is a sparse disk image
-#    plugged into the VM and formatted there (ext4, guest-local), instead of a
-#    host folder over virtio-fs: overlayfs (docker/buildkit data) can't use
-#    virtio-fs as its upper dir, and a Unix socket bound on virtio-fs isn't
-#    reachable from the pod's other containers. emptyDir medium: Memory
-#    stays a tmpfs in the guest.
+# emptydir_mode stays "shared-fs" (checked below): an emptyDir is a host folder
+# over virtio-fs, world-writable as under runc. "block-plain" (a fresh ext4
+# disk per emptyDir) would let overlayfs and cross-container Unix sockets
+# work, but its root is root:root 0755, so every non-root pod without fsGroup
+# fails to write its emptyDirs. For those cases: medium: Memory (tmpfs in the
+# guest) for sockets, a labhf-blockdev Block PV for docker/buildkit data.
 conf=/out/usr/share/defaults/kata-containers/runtime-rs/configuration.toml
 install -D -m 0644 "$x$src/$cfg" "$conf"
 set_kv() { # key value: replace the one uncommented "key = ..." line
@@ -87,7 +87,7 @@ set_kv static_sandbox_resource_mgmt false
 set_kv reclaim_guest_freed_memory true
 set_kv mem_agent_enable true
 set_kv virtio_fs_extra_args '["-o", "announce_submounts", "--xattr"]'
-set_kv emptydir_mode '"block-plain"'
+grep -q -x -F 'emptydir_mode = "shared-fs"' "$conf"
 grep -q -x -F 'hypervisor_name = "clh"' "$conf"
 # nothing may still point into /opt/kata (outside comments)
 ! grep -v -E '^\s*#' "$conf" | grep -F /opt/kata
