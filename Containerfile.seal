@@ -12,8 +12,11 @@ ARG CHUNKED=localhost/labhf-chunked:build
 FROM ${CHUNKED} AS chunked
 
 FROM ${BASE} AS signer
+# no weak deps: ukify recommends Pillow (only for --splash, unused here),
+# which pulls ~20 image/font libraries into the stages that mount the db key
 RUN --mount=type=cache,id=labhf-dnf,target=/var/cache/libdnf5,sharing=locked \
-    dnf -y --setopt=keepcache=True install systemd-ukify sbsigntools
+    dnf -y --setopt=keepcache=True --setopt=install_weak_deps=False \
+    install systemd-ukify sbsigntools
 
 # systemd-boot from the systemd-boot-unsigned package, signed. Its own layer:
 # the signature carries a signing time, so these bytes are new every build.
