@@ -1,8 +1,8 @@
 #!/usr/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Last step on the tree, so the same packages and config give the same layers
-# on every build (a layer is only reused if its bytes, mtimes included, are
-# identical).
+# Last step of the rootfs stage (Containerfile), so the same packages and
+# config give the same layers on every build (a layer is only reused if its
+# bytes, mtimes included, are identical).
 #
 # Directories: all get mtime 0 (as ostree does). chunkah clamps each file's
 # mtime to its package's build time, but a directory changes mtime whenever an

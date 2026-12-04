@@ -22,7 +22,7 @@ KMOD_BUILD_ARGS ?=
 NVIDIA_VERSION ?=
 # extra `podman build` flags for the final (sealed) image, e.g. --label ... (CI)
 BUILD_ARGS  ?=
-# chunkah splits the flat tree into content-based layers (pinned by digest)
+# chunkah splits rootfs into content-based layers (pinned by digest)
 CHUNKAH_IMAGE ?= quay.io/coreos/chunkah:v0.7.1@sha256:71e593421c5de7dcc7c8c5c50e98d3bac572055a76f399f61a491d123c20a523
 ROOTFS_IMAGE  ?= localhost/labhf-rootfs:build
 # ROOTFS_DOCKER=1 (CI): the Containerfile (up to rootfs) is built by
@@ -32,10 +32,9 @@ ROOTFS_IMAGE  ?= localhost/labhf-rootfs:build
 # the builder, so it must be one you trust with the key.
 DOCKER        ?= docker
 ROOTFS_DOCKER ?= 0
-TREE_IMAGE    ?= localhost/labhf-tree:build
 CHUNKED_IMAGE ?= localhost/labhf-chunked:build
 # chunkah clamps files without a package build time to SOURCE_DATE_EPOCH.
-# Default: the newest package build time in the tree (build/source-date-epoch.sh),
+# Default: the newest package build time in rootfs (build/source-date-epoch.sh),
 # so layers change with packages, not with every commit.
 SOURCE_DATE_EPOCH ?=
 PUSH_ARGS   ?= --compression-format zstd
@@ -44,7 +43,7 @@ PUSH_ARGS   ?= --compression-format zstd
 SERIAL_CONSOLE ?= 0
 # flags for the Containerfile build (up to rootfs), e.g. --no-cache: rebuild
 # everything, as on a fresh runner; CI: its registry layer cache
-TREE_BUILD_FLAGS ?=
+ROOTFS_BUILD_FLAGS ?=
 
 DISK_SIZE   ?= 80G
 
@@ -93,9 +92,9 @@ import-sbctl:
 SIGN_ARGS = --secret id=sb_key,src=keys/db.key --secret id=sb_cert,src=keys/db.crt \
             --build-arg SB_CERT_SHA256=$$(sha256sum < keys/db.crt | cut -c1-64)
 
-# 1. rootfs (packages, signed modules, apps, config), then the flat tree
-#    (directory mtimes pinned; never in the CI layer cache: Containerfile.tree)
-# 2. chunkah: content-based layers; no network, no keys, only the tree mounted.
+# 1. rootfs (packages, signed modules, apps, config, directory mtimes pinned)
+# 2. chunkah: content-based layers; no network, no keys, only rootfs mounted
+#    (as one merged tree).
 #    /sysroot/ is emptied: the base image's ostree repo (2G) is unused with composefs
 # 3. seal: composefs digest + signed UKI over the chunked layers
 build: keys/db.key
@@ -118,17 +117,14 @@ build: keys/db.key
 	    --build-arg SERIAL_CONSOLE=$(SERIAL_CONSOLE) \
 	    --security-opt label=disable \
 	    --build-context keys=$(KEYS_DIR) \
-	    $(TREE_BUILD_FLAGS) --target rootfs -t $(ROOTFS_IMAGE) -f Containerfile .; \
+	    $(ROOTFS_BUILD_FLAGS) --target rootfs -t $(ROOTFS_IMAGE) -f Containerfile .; \
 	fi
-	$(PODMAN) build --build-arg ROOTFS=$(ROOTFS_IMAGE) \
-	  --security-opt label=disable \
-	  -t $(TREE_IMAGE) -f Containerfile.tree .
 	sde=$(or $(SOURCE_DATE_EPOCH),$$($(PODMAN) run --rm --network=none --security-opt label=disable \
 	  -v $(CURDIR)/build/source-date-epoch.sh:/source-date-epoch.sh:ro \
-	  $(TREE_IMAGE) /source-date-epoch.sh)); \
+	  $(ROOTFS_IMAGE) /source-date-epoch.sh)); \
 	echo "SOURCE_DATE_EPOCH=$$sde ($$(date -ud @$$sde))"; \
 	$(PODMAN) run --rm --network=none --security-opt label=disable \
-	  --mount=type=image,src=$(TREE_IMAGE),dest=/chunkah \
+	  --mount=type=image,src=$(ROOTFS_IMAGE),dest=/chunkah \
 	  -e SOURCE_DATE_EPOCH=$$sde \
 	  $(CHUNKAH_IMAGE) build --max-layers 128 --prune /sysroot/ -t $(CHUNKED_IMAGE) \
 	  | $(PODMAN) load

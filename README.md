@@ -25,7 +25,6 @@ Immutable, sealed homelab OS built with [bootc](https://bootc.dev) on Fedora.
 
 ```
 Containerfile          image build up to rootfs (multi-stage, see header)
-Containerfile.tree     rootfs with directory mtimes pinned, as one flat tree
 Containerfile.seal     composefs digest + signed UKI over the chunked layers
 Containerfile.tools    host helper container: openssl, sbsigntools, virt-fw-vars
 build/                 scripts run inside build stages
@@ -349,9 +348,9 @@ Without the lock: `sudo LABHF_PCRLOCK=0 labhf-enroll-tpm`.
 
 bootc has no partial (per-file) pulls, also not with zstd:chunked, but it
 skips layers it already has. So `make build` doesn't ship one flat tree: it
-builds the tree, splits it with [chunkah](https://github.com/coreos/chunkah)
+builds `rootfs`, splits it with [chunkah](https://github.com/coreos/chunkah)
 into up to 128 content-based layers (one or more RPMs per layer, offline, no
-keys, only the tree mounted), then computes the composefs digest and signs
+keys, only `rootfs` mounted), then computes the composefs digest and signs
 the UKI over exactly those layers (`Containerfile.seal`; `/boot` is the last,
 small layer). A package update then only changes its layers. The base image's
 unused ostree repo in `/sysroot/` (2G) is dropped in the same step, and images
@@ -362,9 +361,10 @@ A layer is only reused if its bytes are identical, mtimes included, so
 nothing in it may depend on the commit or the clock:
 - chunkah clamps a packaged file's mtime to its package's build time, and
   every other file's to `SOURCE_DATE_EPOCH`. That is the newest package
-  build time in the tree (`build/source-date-epoch.sh`), not the commit time:
+  build time in `rootfs` (`build/source-date-epoch.sh`), not the commit time:
   it moves with the package set only.
-- Directories all get mtime 0 (`build/normalize-mtimes.sh`, as ostree does).
+- Directories all get mtime 0 (`build/normalize-mtimes.sh`, the last step of
+  `rootfs`, as ostree does).
   Many are shared (`/usr/lib/.build-id`, icon theme dirs) and each layer
   carries its parent directories, so one added package used to change the
   mtime of `/usr/lib/.build-id` in ~100 layers.
@@ -384,8 +384,8 @@ nothing in it may depend on the commit or the clock:
   fixed mtime.
 
 Measured in QEMU: the image is 129 layers, 1.33 GiB with zstd (was one 4G
-layer; 1.75 GiB before stripping, below). Two full rebuilds of the tree
-(`make build TREE_BUILD_FLAGS=--no-cache`) now give identical
+layer; 1.75 GiB before stripping, below). Two full rebuilds of `rootfs`
+(`make build ROOTFS_BUILD_FLAGS=--no-cache`) now give identical
 chunked layers; only the signed systemd-boot (0.2M) and the UKI (~81M) are
 new on every CI build, since a fresh runner signs them again. Before, the
 same rebuild changed 16 layers (~215M: initramfs, rpmdb, kmod, every layer
@@ -466,9 +466,8 @@ builder's (locally, podman's storage), so a run only rebuilds the steps whose in
 own stage, and each step mounts only the scripts it runs: editing
 `finalize.sh` keeps the dnf, NVIDIA, k3s and dashboard layers. Downloads are
 `ADD --checksum` in `FROM scratch` stages, so they survive a new base image.
-Pinning directory mtimes and flattening (`Containerfile.tree`), chunkah and
-the seal run every time and are not cached: their layers change whenever
-`rootfs` does, and the flat one is the whole image. A new
+chunkah and the seal run every time and are not cached: their layers change
+whenever `rootfs` does. A new
 digest of `quay.io/fedora/fedora-bootc` (every day or two) invalidates every step after
 `FROM base`. The NVIDIA and Falco kmod stages are not built on it: they start
 from `kmod-base`, our own `ghcr.io/<owner>/labhf-kmod:<kernel>`

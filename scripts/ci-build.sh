@@ -6,7 +6,7 @@
 # Runs as the runner user: `docker` (the Namespace remote builder, set up by the
 # workflow in this user's Docker config) builds the Containerfile up to rootfs
 # and sends it back as a tarball; rootful podman (sudo) loads that and does the
-# rest (tree, chunkah, seal), with Ubuntu 26.04's podman from
+# rest (chunkah, seal), with Ubuntu 26.04's podman from
 # redhat-actions/podman-install.
 #
 # Env: IMAGE_REPO (ghcr.io/<owner>/labhf),
@@ -24,9 +24,8 @@ docker login ghcr.io -u "$REGISTRY_USER" --password-stdin <<<"$REGISTRY_TOKEN"
 trap '$PODMAN logout ghcr.io >/dev/null 2>&1 || true; docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
 
 # The Containerfile build (up to rootfs: nvidia kmod, apps, dnf installs,
-# finalize) is cached by the remote builder. The normalize + flatten
-# (Containerfile.tree), chunkah and the seal run every time here: their layers
-# are new whenever rootfs is, and the flat one is the whole image. Secrets are
+# finalize, directory mtimes) is cached by the remote builder. chunkah and the
+# seal run every time here: their layers are new whenever rootfs is. Secrets are
 # not in the cache key: SB_CERT_SHA256 is, so a new db key re-runs the signing
 # steps. Cached layers hold signed files, never the key. A new base image
 # digest invalidates everything after FROM.

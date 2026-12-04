@@ -17,10 +17,10 @@
 #   falco-manifest  HelmChart for k3s, pinned to the Falco release of that module
 #   k3s, home-dashboard   one per downloaded app (ADD --checksum), files in /out
 #   packages        all dnf work
-#   rootfs          packages + apps, config overlay, initramfs (the last stage here)
+#   rootfs          packages + apps, config overlay, initramfs, directory
+#                   mtimes pinned (the last stage here)
 # then, in `make build` (none of it in the CI layer cache):
-#   Containerfile.tree: rootfs, directory mtimes pinned, flat
-#   chunkah       splits tree into up to 128 layers by package (offline, no keys)
+#   chunkah       splits rootfs into up to 128 layers by package (offline, no keys)
 #   Containerfile.seal: signs systemd-boot, composefs digest + signed UKI
 #                 over the split image; final = split layers + signed
 #                 systemd-boot + /boot/EFI/Linux/<kver>.efi
@@ -215,8 +215,8 @@ RUN --mount=type=bind,source=build/packages.sh,target=/ctx/build/packages.sh \
     /ctx/build/packages.sh
 
 # ---------------------------------------------------------------------------
-# The last stage here, and the last one CI caches. Containerfile.tree then
-# pins directory mtimes and flattens it, uncached (new on every build).
+# The last stage here, and the last one CI caches. chunkah then reads it as
+# one merged tree (its layers don't matter).
 FROM packages AS rootfs
 COPY --link --from=k3s /out/ /
 COPY --link --from=home-dashboard /out/ /
@@ -241,3 +241,12 @@ RUN --network=none \
 # Separate step so no build-secret mount exists under /run
 RUN rm -rf /run/dnf /run/secrets 2>/dev/null; \
     bootc container lint --fatal-warnings --no-truncate
+
+# Last step: same directory mtimes on every build (see script). Its layer only
+# holds directory entries, not their contents, so it is small.
+# systemd-boot is signed after chunking (Containerfile.seal): its signature
+# carries a signing time, so the signed binary is new on every build and gets
+# a small layer of its own there, instead of making systemd's layer new.
+RUN --network=none \
+    --mount=type=bind,source=build/normalize-mtimes.sh,target=/ctx/normalize-mtimes.sh \
+    /ctx/normalize-mtimes.sh
