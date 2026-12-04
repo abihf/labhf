@@ -199,6 +199,18 @@ RUN --network=none \
     bash /ctx/home-dashboard.sh
 
 # ---------------------------------------------------------------------------
+# labhf-stubs RPM (build/stubs.sh): provides hard dependencies nothing here
+# uses, so the packages stage never installs them (nvidia-settings' GTK tree,
+# grubby/grub2-tools, policycoreutils-python-utils' Python). On kmod-base, so
+# rpm-build stays out of the image.
+FROM kmod-base AS stubs
+ARG NVIDIA_VERSION
+RUN --mount=type=bind,source=build/stubs.sh,target=/ctx/stubs.sh \
+    --mount=type=cache,id=labhf-dnf,target=/var/cache/libdnf5,sharing=locked \
+    --mount=type=tmpfs,target=/tmp \
+    bash /ctx/stubs.sh
+
+# ---------------------------------------------------------------------------
 # All dnf work in one stage. Only the scripts it runs are mounted, so editing
 # other build scripts keeps this (slowest) layer.
 FROM base AS packages
@@ -210,6 +222,7 @@ ADD --link --chmod=0644 \
 RUN --mount=type=bind,source=build/packages.sh,target=/ctx/build/packages.sh \
     --mount=type=bind,source=build/source-date-epoch.sh,target=/ctx/build/source-date-epoch.sh \
     --mount=type=bind,from=nvidia-sign,source=/out,target=/ctx/nvidia \
+    --mount=type=bind,from=stubs,source=/out,target=/ctx/stubs \
     --mount=type=cache,id=labhf-dnf,target=/var/cache/libdnf5,sharing=locked \
     --mount=type=tmpfs,target=/tmp \
     /ctx/build/packages.sh

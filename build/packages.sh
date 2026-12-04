@@ -45,19 +45,28 @@ dnf -y remove rpm-ostree || true
 # --- packages ----------------------------------------------------------------
 nvidia_evr=$(cat /ctx/nvidia/nvidia-version)
 
-dnf -y install \
+# Only what is asked for: no weak dependencies (they brought pipewire,
+# xdg-desktop-portal-gtk, localsearch/tinysparql, mesa-vulkan-drivers,
+# intel-mediasdk, upower, codecs, ...), so the weak ones we want are named:
+# initscripts-service (audit: `service auditd ...`) and xorg-x11-drv-nvidia-
+# power. labhf-stubs (build/stubs.sh) provides the hard dependencies nothing
+# here uses: nvidia-settings (gtk3), grubby (grub2-tools) and
+# policycoreutils-python-utils (Python).
+dnf -y install --setopt=install_weak_deps=False \
+    /ctx/stubs/labhf-stubs-*.rpm \
     systemd-boot-unsigned \
     cryptsetup tpm2-tools tpm2-tss openssl sudo \
     fsverity-utils dosfstools e2fsprogs \
     mdadm smartmontools htop usbutils \
     systemd-networkd wireguard-tools kea \
     container-selinux k3s-selinux \
-    audit \
+    audit initscripts-service \
     cage wlr-randr \
     mesa-dri-drivers libglvnd-egl libglvnd-gles libwayland-client libwayland-egl \
     nvidia-container-toolkit \
     "xorg-x11-drv-nvidia-${nvidia_evr}" \
     "xorg-x11-drv-nvidia-cuda-${nvidia_evr}" \
+    "xorg-x11-drv-nvidia-power-${nvidia_evr}" \
     /ctx/nvidia/kmod-nvidia-*.rpm
 # home-dashboard is not an RPM, so nothing requires the libraries it loads;
 # keep the strip step's dnf remove from cleaning them up as unused
@@ -87,8 +96,10 @@ rpm -q systemd-networkd systemd-resolved bootc
 
 # --- strip what this machine never uses --------------------------------------
 # Whole packages via dnf, so the rpmdb (and chunkah's per-package layers) stay
-# accurate. All leaves or only weakly wanted; the check below fails the build
-# if a removal ever drags in something that matters.
+# accurate. All come with the base image (what the install above would bring
+# and we don't want, it doesn't: no weak deps, labhf-stubs); all leaves or only
+# weakly wanted. The check below fails the build if a removal ever drags in
+# something that matters.
 strip_pkgs=(
     'qemu-user-static*'                        # foreign-arch containers (175M)
     python3-boto3 python3-botocore python3-s3transfer   # AWS SDK (125M)
@@ -97,15 +108,8 @@ strip_pkgs=(
     nxpwireless-firmware qcom-wwan-firmware    # Wi-Fi / WWAN chips (~95M)
     intel-gpu-firmware intel-npu-firmware intel-audio-firmware cirrus-audio-firmware
     microcode_ctl                              # Intel CPU microcode (AMD here)
-    intel-mediasdk                             # Intel video (libvpl weak dep)
-    mesa-vulkan-drivers                        # weak dep; cage and the dashboard render with GL (174M)
     kexec-tools makedumpfile                   # no kdump: kexec_load_disabled=1
-    xdg-desktop-portal-gtk xdg-desktop-portal  # desktop portals, with geoclue2/ModemManager (32M)
-    localsearch tinysparql                     # file indexer, metadata miners: osinfo, exiv2, poppler (65M)
-    pipewire-alsa pipewire-jack-audio-connection-kit pipewire-pulseaudio
-    pipewire-plugin-libcamera                  # kiosk has no audio; pipewire/wireplumber/libcamera follow
     7zip os-prober xfsprogs efibootmgr         # less's weak dep; grub; no XFS; systemd-boot sets its entries
-    policycoreutils-python-utils setools-console  # semanage etc.: Python (base image ships them)
     # what the full fedora-bootc base brings for other kinds of machines:
     sssd-ad sssd-ipa sssd-krb5 sssd-ldap sssd-common sssd-client sssd-nfs-idmap adcli
     libsmbclient samba-client-libs samba-core-libs samba-ndr-libs samba-common
@@ -131,10 +135,6 @@ strip_pkgs=(
     # kept on purpose: cracklib-dicts (pam_pwquality), glibc-gconv-extra (glibc),
     # nvme-cli sg3_utils lsof ethtool socat iproute-tc jq vim-minimal irqbalance
 )
-# GTK settings GUI, hard-required by xorg-x11-drv-nvidia but unused by the
-# driver, CUDA and the container toolkit. Removed first, so the dnf remove
-# below cleans up gtk3 and its tree as unused dependencies (~150M).
-rpm -e --nodeps nvidia-settings
 mapfile -t present < <(rpm -qa --qf '%{NAME}\n' "${strip_pkgs[@]}" | sort -u)
 (( ${#present[@]} )) && dnf -y remove "${present[@]}"
 # No Python on the machine (~59M). kea (kea-shell), xorg-x11-drv-nvidia
@@ -143,22 +143,21 @@ mapfile -t present < <(rpm -qa --qf '%{NAME}\n' "${strip_pkgs[@]}" | sort -u)
 # are dead now; a dnf remove would take cage, kea and the driver with it. SELinux file contexts come from
 # a CIL module (semodule) instead of semanage: see finalize.sh.
 rpm -qa --qf '%{NAME}\n' 'python*' mpdecimal | xargs -r rpm -e --nodeps
-# rpm leaves the removed packages' system accounts behind, and bootc lint
-# rejects accounts no sysusers.d defines
-for u in geoclue pipewire rtkit usbmuxd; do
-    if getent passwd "$u" >/dev/null; then userdel "$u"; fi
-    if getent group "$u" >/dev/null; then groupdel "$u"; fi
-done
 keep=(kernel-core bootc skopeo podman cage mesa-dri-drivers llvm-libs libwayland-egl libglvnd-egl
       linux-firmware amd-gpu-firmware amd-ucode-firmware realtek-firmware
       xorg-x11-drv-nvidia xorg-x11-drv-nvidia-cuda-libs nvidia-container-toolkit
       container-selinux k3s-selinux systemd-networkd fuse3)
 rpm -q "${keep[@]}"
 if rpm -qa 'qemu-user-static*' python3-botocore nvidia-gpu-firmware localsearch \
-        pipewire nvidia-settings python3 policycoreutils-python-utils \
+        pipewire nvidia-settings gtk3 grubby grub2-tools mesa-vulkan-drivers \
+        xdg-desktop-portal python3 policycoreutils-python-utils \
         sssd-common avahi fwupd lvm2 nfs-utils polkit kmscon fontconfig adwaita-sans-fonts | grep .; then
-    echo "strip list not removed" >&2; exit 1
+    echo "strip list not removed, or installed after all" >&2; exit 1
 fi
+# what labhf-stubs stands in for really is absent (rpm -qa above checks names)
+for f in /usr/bin/nvidia-settings /usr/bin/grubby /usr/sbin/semanage; do
+    if [[ -e $f ]]; then echo "$f installed" >&2; exit 1; fi
+done
 if command -v python3; then echo "python3 still installed" >&2; exit 1; fi
 
 # docs and translations the base image already shipped (ours are skipped by
@@ -169,7 +168,8 @@ find /usr/share/locale -mindepth 1 -maxdepth 1 -type d ! -name 'en' ! -name 'en_
 # The kmod must never be rebuilt on the host
 rpm -q akmod-nvidia && dnf -y remove akmod-nvidia akmods || true
 
-# xorg-x11-drv-nvidia Requires grubby -> grub2-tools; we boot systemd-boot only
+# we boot systemd-boot only (grubby, which xorg-x11-drv-nvidia requires, is
+# labhf-stubs); nothing may have brought grub back
 rpm -qa 'grub2-*' grubby | xargs -r rpm -e --nodeps
 # own Secure Boot keys, no shim (dnf protects it, so rpm)
 rpm -qa shim-x64 mokutil | xargs -r rpm -e
