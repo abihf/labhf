@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build the sealed labhf image and push it to ghcr.io/<owner>/labhf.
+# Build the sealed labhf image (Namespace runner), test it in QEMU (GitHub-hosted
+# runner: the Namespace kernel has no FAT codepage, so it cannot mount the ESP),
+# then tag it ghcr.io/<owner>/labhf:{latest,YYYYMMDD,...}.
+# The build job pushes only :sha-<commit>; the test job promotes the other tags
+# once the VM booted. Manual runs only test the pushed :latest unless "build" is ticked.
 #
 # Repository secrets (see README "CI: GitHub Actions"):
 #   SB_DB_KEY    keys/db.key  (Secure Boot db private key; PK/KEK stay offline)
@@ -14,6 +18,11 @@ on:
   schedule:
     - cron: '23 3 * * 1'   # weekly rebuild: Fedora, NVIDIA and security updates
   workflow_dispatch:
+    inputs:
+      build:
+        description: 'Build the image (off: test the already pushed :latest in QEMU, push nothing)'
+        type: boolean
+        default: false
   # No pull_request trigger: fork PRs get no secrets, and the db key must never
   # be exposed to code from a PR.
 
@@ -27,7 +36,10 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-26.04
+    if: github.event_name != 'workflow_dispatch' || inputs.build
+    # privileged: the runner is a container; podman (pivot_root) needs it
+    # (runner profile feature container.privileged)
+    runs-on: namespace-profile-labhf;container.privileged=true
     timeout-minutes: 240
     steps:
       # third-party code pinned by commit / digest: this job holds the db key
@@ -67,6 +79,98 @@ jobs:
 
       - name: Compute tags
         run: |
+          echo "IMAGE_REPO=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/labhf" >> "$GITHUB_ENV"
+          # only the commit tag: the test job adds the others after the VM booted
+          echo "TAGS=sha-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      # Ubuntu 26.04's own podman (5.x); runs on the runner, no nested container
+      - name: Install podman
+        uses: redhat-actions/podman-install@4a5b244246ee7d71f896e53bbde9d98a503ddb9b # main, 2026-10-19 (after v1.1.1)
+
+      # rootful (as the build ran before, as root in a privileged container):
+      # image storage on /mnt (not cached between runs), the disk checked above
+      - name: Configure container storage
+        run: |
+          podman --version
+          sudo mkdir -p /mnt/containers /etc/containers
+          # the runner's / is overlayfs and podman's overlay driver does not run
+          # on it: an ext4 image on a loop device (sparse, 50G of the 63G)
+          sudo truncate -s 50G /mnt/containers.img
+          sudo mkfs.ext4 -q -F /mnt/containers.img
+          sudo mount -o loop /mnt/containers.img /mnt/containers
+          df -h /mnt/containers
+          sudo tee /etc/containers/storage.conf >/dev/null <<'EOF'
+          [storage]
+          driver = "overlay"
+          runroot = "/run/containers/storage"
+          graphroot = "/mnt/containers"
+          EOF
+          # Namespace runners are containers: keyctl is denied (crun "create
+          # keyring: Operation not permitted"), /sys/fs/cgroup and /proc/sys are read-only
+          sudo tee /etc/containers/containers.conf >/dev/null <<'EOF'
+          [containers]
+          keyring = false
+          cgroups = "disabled"
+          # default is net.ipv4.ping_group_range=0 0: /proc/sys is read-only here
+          default_sysctls = []
+          # netavark's nftables rules fail here ("nft did not return successfully"):
+          # containers share the runner's network instead (build RUN steps too)
+          netns = "host"
+          EOF
+          sudo podman info --format '{{.Store.GraphRoot}} {{.Store.GraphDriverName}}'
+
+      - name: Check runner compatibility
+        run: scripts/ci-preflight.sh build
+
+      # Namespace remote builder for the Containerfile build (docker buildx)
+      - name: Use the Namespace remote builder
+        run: |
+          docker version --format 'docker client {{.Client.Version}}' || true
+          docker buildx ls || true
+          command -v nsc && nsc version || echo "nsc: not installed"
+          # the runner profile may have remote builders off (log: "Remote Builder:
+          # Disabled."): set them up here
+          docker buildx ls | grep -q 'nsc-remote' || nsc docker buildx setup --background --use
+          docker buildx use nsc-remote 2>/dev/null || true
+          docker buildx ls
+
+      - name: Build
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_LABELS: >-
+            --label org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            --label org.opencontainers.image.revision=${{ github.sha }}
+            --label org.opencontainers.image.licenses=GPL-3.0-or-later
+        run: scripts/ci-build.sh
+
+      - name: Push (commit tag only)
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sudo --preserve-env=IMAGE_REPO,TAGS,REGISTRY_USER,REGISTRY_TOKEN \
+            bash scripts/ci-push.sh
+
+      - name: Remove signing material
+        if: always()
+        run: sudo rm -rf keys
+
+  test:
+    needs: build
+    # skipped build = manual run that tests :latest; a failed build stops here
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    # GitHub-hosted: a full kernel (FAT, loop partitions) and /dev/kvm. Holds
+    # only the public db.crt, never the signing key.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compute tags
+        run: |
           repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/labhf"
           tags="sha-${GITHUB_SHA::7}"
           if [[ $GITHUB_REF == refs/heads/main ]]; then
@@ -77,19 +181,54 @@ jobs:
           fi
           echo "IMAGE_REPO=$repo" >> "$GITHUB_ENV"
           echo "TAGS=$tags" >> "$GITHUB_ENV"
-          # no SOURCE_DATE_EPOCH: make build takes the packages' (layers then
-          # change with packages, not with every commit)
-          echo "Pushing $repo: $tags"
+          if [[ ${{ needs.build.result }} == success ]]; then
+            echo "TEST_TAG=sha-${GITHUB_SHA::7}" >> "$GITHUB_ENV"   # what was just built
+          else
+            echo "TEST_TAG=latest" >> "$GITHUB_ENV"                 # manual run, no build
+          fi
 
-      # Ubuntu 26.04's own podman (5.x); runs on the runner, no nested container
+      - name: Restore Secure Boot certificate
+        env:
+          SB_DB_CRT: ${{ secrets.SB_DB_CRT }}
+        run: |
+          [[ -n $SB_DB_CRT ]] || { echo "::error::repository secret SB_DB_CRT is not set"; exit 1; }
+          mkdir -p keys
+          printf '%s\n' "$SB_DB_CRT" > keys/db.crt
+          touch keys/db.key   # only a make prerequisite: the private key is not available here
+          openssl x509 -in keys/db.crt -noout -subject -enddate
+
+      - name: Cache apt packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/apt-archives
+          key: apt-${{ runner.os }}-${{ hashFiles('.github/workflows/image.yml') }}
+          restore-keys: apt-${{ runner.os }}-
+
+      - name: Install QEMU and swtpm
+        run: |
+          # azure.archive.ubuntu.com is throttled to ~35 kB/s on the runners;
+          # use the main mirror, and keep the .debs in a cache we can restore
+          sudo sed -i 's#http://azure.archive.ubuntu.com/ubuntu#http://archive.ubuntu.com/ubuntu#g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
+          mkdir -p ~/apt-archives/partial
+          APT="-o Dir::Cache::archives=$HOME/apt-archives -o Acquire::Retries=3"
+          sudo apt-get $APT update
+          sudo apt-get $APT install -y --no-install-recommends qemu-system-x86 qemu-utils swtpm socat openssh-client make fdisk dosfstools skopeo
+          # leave only files the cache action (runner user) can read and save
+          sudo rm -rf ~/apt-archives/partial ~/apt-archives/lock
+          sudo chown -R "$USER" ~/apt-archives
+          # KVM for the runner user (/dev/kvm is root-only by default)
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
       - name: Install podman
         uses: redhat-actions/podman-install@4a5b244246ee7d71f896e53bbde9d98a503ddb9b # main, 2026-10-19 (after v1.1.1)
 
-      # rootful (as the build ran before, as root in a privileged container):
-      # image storage on /mnt, the disk checked above
       - name: Configure container storage
         run: |
-          podman --version
           sudo mkdir -p /mnt/containers /etc/containers
           sudo tee /etc/containers/storage.conf >/dev/null <<'EOF'
           [storage]
@@ -99,18 +238,41 @@ jobs:
           EOF
           sudo podman info --format '{{.Store.GraphRoot}} {{.Store.GraphDriverName}}'
 
-      - name: Build and push
+      - name: Check runner compatibility
+        run: scripts/ci-preflight.sh test
+
+      - name: Pull image under test
         env:
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BUILD_LABELS: >-
-            --label org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            --label org.opencontainers.image.revision=${{ github.sha }}
-            --label org.opencontainers.image.licenses=GPL-3.0-or-later
         run: |
-          sudo --preserve-env=IMAGE_REPO,TAGS,REGISTRY_USER,REGISTRY_TOKEN,BUILD_LABELS \
-            bash scripts/ci-build.sh
+          sudo podman login ghcr.io -u "$REGISTRY_USER" --password-stdin <<<"$REGISTRY_TOKEN"
+          sudo podman pull "$IMAGE_REPO:$TEST_TAG"
+          sudo podman tag "$IMAGE_REPO:$TEST_TAG" localhost/labhf:ci
+          sudo podman logout ghcr.io || true
 
-      - name: Remove signing material
+      # boot it: Secure Boot OVMF with our db cert, swtpm, LUKS unlock, k3s
+      # (scripts/vm-ci.sh)
+      - name: Test in QEMU
+        timeout-minutes: 30
+        run: |
+          make -o keys/db.key tools vm-vars PODMAN="sudo podman"   # sudo in PODMAN: the tools container runs as this user
+          sudo --preserve-env=PATH bash scripts/vm-ci.sh
+
+      # the VM booted: the other tags point at the tested image (same digest)
+      - name: Promote tags
+        if: github.event_name != 'workflow_dispatch' || inputs.build
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for tag in $TAGS; do
+            [[ $tag == "$TEST_TAG" ]] && continue
+            skopeo copy --preserve-digests --src-creds "$REGISTRY_USER:$REGISTRY_TOKEN" \
+              --dest-creds "$REGISTRY_USER:$REGISTRY_TOKEN" \
+              "docker://$IMAGE_REPO:$TEST_TAG" "docker://$IMAGE_REPO:$tag"
+          done
+
+      - name: Cleanup
         if: always()
-        run: rm -rf keys
+        run: sudo rm -rf keys vm

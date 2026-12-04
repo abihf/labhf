@@ -433,17 +433,36 @@ in the VM. `sudo bootc rollback && sudo reboot` returns to the previous image.
 
 ### CI: GitHub Actions → ghcr.io
 
-[`.github/workflows/image.yml`](.github/workflows/image.yml) builds the sealed
-image on every push to `main`, weekly (Fedora/NVIDIA updates) and on demand,
-and pushes `ghcr.io/<owner>/labhf:{latest,YYYYMMDD,sha-<commit>}`. It runs
-`make build` directly on the runner, with Ubuntu 26.04's podman installed by
-[`redhat-actions/podman-install`](https://github.com/redhat-actions/podman-install)
-(rootful, image storage on `/mnt`), via [`scripts/ci-build.sh`](scripts/ci-build.sh),
-and fails if the db key turns up anywhere in the image.
+[`.github/workflows/image.yml`](.github/workflows/image.yml) has two jobs. It runs
+on every push to `main`, weekly (Fedora/NVIDIA updates) and on demand; a manual
+run only tests the pushed `:latest` unless its `build` input is ticked.
 
-The layer cache of the `Containerfile` build (up to `rootfs`) is kept in
-`ghcr.io/<owner>/labhf-cache` (`--cache-from`/`--cache-to`, one tag per build
-step), so a run only rebuilds the steps whose inputs changed. Each app is its
+1. **build** (Namespace runner `namespace-profile-labhf;container.privileged=true`):
+   `make build` via [`scripts/ci-build.sh`](scripts/ci-build.sh). The
+   `Containerfile` (up to `rootfs`) is built by `docker buildx` on a Namespace
+   **remote builder** (`make build ROOTFS_DOCKER=1`), which sends the image back
+   as a tarball (~4 GB); rootful podman (Ubuntu 26.04's, installed by
+   [`redhat-actions/podman-install`](https://github.com/redhat-actions/podman-install),
+   image storage on `/mnt`, nothing cached between runs) loads it and does the
+   rest: tree, chunkah, seal. **The build secrets, including the db private key,
+   are sent to the remote builder** (the signing stages are in the
+   `Containerfile`). It fails if the db key turns up anywhere in the image, then
+   pushes `ghcr.io/<owner>/labhf:sha-<commit>` only.
+   The runner is a container: `scripts/ci-preflight.sh build` checks it can run
+   podman (privileged, mounts, `RUN` steps, network), and the workflow writes a
+   `containers.conf` without keyring, cgroups, sysctls and netavark (not usable
+   there).
+2. **test** (GitHub-hosted `ubuntu-26.04`: the Namespace kernel has no FAT
+   codepage, so it cannot mount the ESP, and a full kernel and `/dev/kvm` are
+   needed): boots that image in QEMU
+   ([`scripts/vm-ci.sh`](scripts/vm-ci.sh): install from an OCI archive, Secure
+   Boot with the db certificate + swtpm, LUKS unlock typed through the QEMU
+   monitor, ssh, no failed units, TPM, SELinux, k3s ready). Only then it copies
+   the other tags (`latest`, `YYYYMMDD`, or the branch name) onto the tested
+   digest. It only gets the public `SB_DB_CRT`, never the signing key.
+
+The layer cache of the `Containerfile` build (up to `rootfs`) is the remote
+builder's (locally, podman's storage), so a run only rebuilds the steps whose inputs changed. Each app is its
 own stage, and each step mounts only the scripts it runs: editing
 `finalize.sh` keeps the dnf, NVIDIA, k3s and dashboard layers. Downloads are
 `ADD --checksum` in `FROM scratch` stages, so they survive a new base image.
@@ -463,9 +482,7 @@ the modules are only rebuilt
 when one of those (or `FALCO_DRIVER_VERSION`) changes. Local builds remember RPM Fusion's
 answer for 12 hours in `out/nvidia-version` (delete it to ask again, or pin a
 version with `make build NVIDIA_VERSION=3:620.73.04-1.fc45`). Package updates that land without a new base image wait for the next
-one. Keep the `labhf-cache`
-package private, and prune old tags now and then; the dnf download cache
-(`--mount=type=cache`) is not part of it.
+one. The dnf download cache (`--mount=type=cache`) lives with the layer cache.
 
 Signing needs three repository secrets. Only the **db** key goes to GitHub;
 `PK.key`/`KEK.key` stay offline:
