@@ -14,8 +14,8 @@ for tag in $TAGS; do
     start=$SECONDS
     podman push --log-level=debug --compression-format zstd \
         localhost/labhf:ci "docker://${IMAGE_REPO}:${tag}" 2>/tmp/push-$tag.log
-    echo "push $tag: $((SECONDS - start)) s;" \
-         "blobs already present: $(grep -ciE 'skipping blob.*already present|already exists' /tmp/push-$tag.log)," \
-         "uploaded: $(grep -ciE 'uploading|starting upload|patch.*blobs/uploads|put .*blobs/uploads' /tmp/push-$tag.log)"
-    grep -iE 'skipping blob|already present|already exists' /tmp/push-$tag.log | head -3 || true
+    echo "push $tag: $((SECONDS - start)) s"
+    # what the push did, by kind of log line (digests and sizes blanked)
+    sed -E 's/^time="[^"]*" //; s/sha256:[0-9a-f]{64}/<d>/g; s/[0-9]+/N/g' /tmp/push-$tag.log \
+        | sort | uniq -c | sort -rn | head -25
 done
