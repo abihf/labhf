@@ -25,13 +25,6 @@ BUILD_ARGS  ?=
 # chunkah splits the flat tree into content-based layers (pinned by digest)
 CHUNKAH_IMAGE ?= quay.io/coreos/chunkah:v0.7.1@sha256:71e593421c5de7dcc7c8c5c50e98d3bac572055a76f399f61a491d123c20a523
 ROOTFS_IMAGE  ?= localhost/labhf-rootfs:build
-# ROOTFS_DOCKER=1 (CI): the Containerfile (up to rootfs) is built by
-# `$(DOCKER) buildx build` (CI: Namespace remote builder), which sends it back as
-# a tarball (out/rootfs.tar, ~4G) that podman loads as ROOTFS_IMAGE for the steps
-# after. Default 0: `podman build`, as before. The build secrets (db key) go to
-# the builder, so it must be one you trust with the key.
-DOCKER        ?= docker
-ROOTFS_DOCKER ?= 0
 TREE_IMAGE    ?= localhost/labhf-tree:build
 CHUNKED_IMAGE ?= localhost/labhf-chunked:build
 # chunkah clamps files without a package build time to SOURCE_DATE_EPOCH.
@@ -103,23 +96,12 @@ build: keys/db.key
 	  KMOD_BUILD_ARGS="$(KMOD_BUILD_ARGS)" scripts/kmod-image.sh $(BASE)); \
 	nvidia_args=$$(PODMAN="$(PODMAN)" NVIDIA_VERSION="$(NVIDIA_VERSION)" \
 	  NVIDIA_VERSION_CACHE=out/nvidia-version scripts/nvidia-versions.sh $${kmod_args##*KMOD_BASE=}); \
-	if [[ "$(ROOTFS_DOCKER)" == 1 ]]; then \
-	  rm -rf out/keys-public; mkdir -p out/keys-public; cp -r $(KEYS_DIR)/auth out/keys-public/auth; \
-	  $(DOCKER) buildx build --build-arg FEDORA=$(FEDORA) $(SIGN_ARGS) \
-	    --build-arg BASE=$(BASE) $$kmod_args $$nvidia_args \
-	    --build-arg SERIAL_CONSOLE=$(SERIAL_CONSOLE) \
-	    --build-context keys=out/keys-public \
-	    --provenance=false --sbom=false --target rootfs -f Containerfile \
-	    --output type=docker,name=$(ROOTFS_IMAGE),dest=out/rootfs.tar .; \
-	  $(PODMAN) load -i out/rootfs.tar; rm -f out/rootfs.tar; \
-	else \
-	  $(PODMAN) build --build-arg FEDORA=$(FEDORA) $(SIGN_ARGS) \
-	    --build-arg BASE=$(BASE) $$kmod_args $$nvidia_args \
-	    --build-arg SERIAL_CONSOLE=$(SERIAL_CONSOLE) \
-	    --security-opt label=disable \
-	    --build-context keys=$(KEYS_DIR) \
-	    $(TREE_BUILD_FLAGS) --target rootfs -t $(ROOTFS_IMAGE) -f Containerfile .; \
-	fi
+	$(PODMAN) build --build-arg FEDORA=$(FEDORA) $(SIGN_ARGS) \
+	  --build-arg BASE=$(BASE) $$kmod_args $$nvidia_args \
+	  --build-arg SERIAL_CONSOLE=$(SERIAL_CONSOLE) \
+	  --security-opt label=disable \
+	  --build-context keys=$(KEYS_DIR) \
+	  $(TREE_BUILD_FLAGS) --target rootfs -t $(ROOTFS_IMAGE) -f Containerfile .
 	$(PODMAN) build --build-arg ROOTFS=$(ROOTFS_IMAGE) \
 	  --security-opt label=disable \
 	  -t $(TREE_IMAGE) -f Containerfile.tree .

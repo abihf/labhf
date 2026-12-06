@@ -87,18 +87,19 @@ jobs:
       - name: Install podman
         uses: redhat-actions/podman-install@4a5b244246ee7d71f896e53bbde9d98a503ddb9b # main, 2026-10-19 (after v1.1.1)
 
+      # podman's image storage lives on a Namespace cache volume: layers of the
+      # build (and the kmod/tools images) survive between runs.
+      - name: Cache podman storage
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
+          path: /mnt/containers
+
       # rootful (as the build ran before, as root in a privileged container):
-      # image storage on /mnt (not cached between runs), the disk checked above
+      # image storage on /mnt, the disk checked above
       - name: Configure container storage
         run: |
           podman --version
           sudo mkdir -p /mnt/containers /etc/containers
-          # the runner's / is overlayfs and podman's overlay driver does not run
-          # on it: an ext4 image on a loop device (sparse, 50G of the 63G)
-          sudo truncate -s 50G /mnt/containers.img
-          sudo mkfs.ext4 -q -F /mnt/containers.img
-          sudo mount -o loop /mnt/containers.img /mnt/containers
-          df -h /mnt/containers
           sudo tee /etc/containers/storage.conf >/dev/null <<'EOF'
           [storage]
           driver = "overlay"
@@ -118,21 +119,11 @@ jobs:
           netns = "host"
           EOF
           sudo podman info --format '{{.Store.GraphRoot}} {{.Store.GraphDriverName}}'
+          # is the storage on the cache volume? (cache hit: it starts non-empty)
+          findmnt -T /mnt/containers; sudo du -sh /mnt/containers
 
       - name: Check runner compatibility
         run: scripts/ci-preflight.sh build
-
-      # Namespace remote builder for the Containerfile build (docker buildx)
-      - name: Use the Namespace remote builder
-        run: |
-          docker version --format 'docker client {{.Client.Version}}' || true
-          docker buildx ls || true
-          command -v nsc && nsc version || echo "nsc: not installed"
-          # the runner profile may have remote builders off (log: "Remote Builder:
-          # Disabled."): set them up here
-          docker buildx ls | grep -q 'nsc-remote' || nsc docker buildx setup --background --use
-          docker buildx use nsc-remote 2>/dev/null || true
-          docker buildx ls
 
       - name: Build
         env:
@@ -142,7 +133,9 @@ jobs:
             --label org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             --label org.opencontainers.image.revision=${{ github.sha }}
             --label org.opencontainers.image.licenses=GPL-3.0-or-later
-        run: scripts/ci-build.sh
+        run: |
+          sudo --preserve-env=IMAGE_REPO,TAGS,REGISTRY_USER,REGISTRY_TOKEN,BUILD_LABELS \
+            bash scripts/ci-build.sh
 
       - name: Push (commit tag only)
         env:
@@ -151,6 +144,10 @@ jobs:
         run: |
           sudo --preserve-env=IMAGE_REPO,TAGS,REGISTRY_USER,REGISTRY_TOKEN \
             bash scripts/ci-push.sh
+
+      - name: Cache volume usage
+        if: always()
+        run: findmnt -T /mnt/containers; sudo du -sh /mnt/containers
 
       - name: Remove signing material
         if: always()
