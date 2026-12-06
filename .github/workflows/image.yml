@@ -145,17 +145,16 @@ jobs:
           sudo --preserve-env=IMAGE_REPO,TAGS,REGISTRY_USER,REGISTRY_TOKEN \
             bash scripts/ci-push.sh
 
-      # always, in this order, before the cache volume is saved: leftover build
-      # containers, then dangling (untagged, unreferenced) images
-      - name: Prune unused build cache
+      # before the cache volume is saved: trim it by age and size, oldest
+      # first (scripts/ci-prune.sh). Not a plain prune: the untagged
+      # intermediate images of the Containerfile stages ARE the build cache.
+      - name: Trim the build cache
         if: always()
         continue-on-error: true
-        run: sudo podman system prune --build --force
-
-      - name: Prune dangling images
-        if: always()
-        continue-on-error: true
-        run: sudo podman image prune --force
+        env:
+          MAX_GB: 30
+          PRUNE_AFTER: 168h
+        run: sudo --preserve-env=MAX_GB,PRUNE_AFTER bash scripts/ci-prune.sh
 
       - name: Cache volume usage
         if: always()
