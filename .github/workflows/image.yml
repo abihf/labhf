@@ -145,6 +145,18 @@ jobs:
           sudo --preserve-env=IMAGE_REPO,TAGS,REGISTRY_USER,REGISTRY_TOKEN \
             bash scripts/ci-push.sh
 
+      # always, in this order, before the cache volume is saved: leftover build
+      # containers, then dangling (untagged, unreferenced) images
+      - name: Prune unused build cache
+        if: always()
+        continue-on-error: true
+        run: sudo podman system prune --build --force
+
+      - name: Prune dangling images
+        if: always()
+        continue-on-error: true
+        run: sudo podman image prune --force
+
       - name: Cache volume usage
         if: always()
         run: findmnt -T /mnt/containers; sudo du -sh /mnt/containers
