@@ -568,6 +568,8 @@ run only tests the pushed `:latest` unless its `build` input is ticked.
    monitor, ssh, no failed units, TPM, SELinux, k3s ready). Only then it copies
    the other tags (`latest`, `YYYYMMDD`, or the branch name) onto the tested
    digest. It only gets the public `SB_DB_CRT`, never the signing key.
+   On `main` it then also copies the tested image to `quay.io/abihf/labhf:latest`
+   (secret `QUAY_PASSWORD`, user `abihf`).
 
 The layer cache of the `Containerfile` build (up to `rootfs`) is podman's
 storage on the Namespace cache volume, so a run only rebuilds the steps whose inputs changed. Each app is its

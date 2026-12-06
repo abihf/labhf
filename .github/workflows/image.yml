@@ -282,6 +282,19 @@ jobs:
               "docker://$IMAGE_REPO:$TEST_TAG" "docker://$IMAGE_REPO:$tag"
           done
 
+      # the VM booted: mirror the tested image (same digest) to quay.io, main only
+      - name: Push latest to quay.io
+        if: github.ref == 'refs/heads/main'
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          QUAY_USER: abihf
+          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+        run: |
+          skopeo copy --preserve-digests --src-creds "$GHCR_USER:$GHCR_TOKEN" \
+            --dest-creds "$QUAY_USER:$QUAY_PASSWORD" \
+            "docker://$IMAGE_REPO:$TEST_TAG" docker://quay.io/abihf/labhf:latest
+
       - name: Cleanup
         if: always()
         run: sudo rm -rf keys vm
