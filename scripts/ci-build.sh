@@ -16,12 +16,6 @@ set -euo pipefail
 podman login ghcr.io -u "$REGISTRY_USER" --password-stdin <<<"$REGISTRY_TOKEN"
 trap 'podman logout ghcr.io >/dev/null 2>&1 || true' EXIT
 
-# The cache volume keeps an old copy of the base image, and the kmod image's
-# kernel is read from the local one (scripts/kmod-image.sh) while `podman build`
-# pulls a newer one: a kernel update in between breaks the nvidia kmod install.
-# Pull the base first, so both use the same.
-podman pull -q "$(make -s --eval='.PHONY: base' --eval='base: ; @echo $(BASE)' base)" >/dev/null
-
 # Only the Containerfile build (up to rootfs: nvidia kmod, apps, dnf installs,
 # finalize, directory mtimes) is cached. chunkah and the seal run every time:
 # their layers are new whenever rootfs is. Secrets are not in the cache key:

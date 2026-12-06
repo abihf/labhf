@@ -90,7 +90,11 @@ SIGN_ARGS = --secret id=sb_key,src=keys/db.key --secret id=sb_cert,src=keys/db.c
 #    (as one merged tree).
 #    /sysroot/ is emptied: the base image's ostree repo (2G) is unused with composefs
 # 3. seal: composefs digest + signed UKI over the chunked layers
+# BASE is pulled first, then every step uses that local copy (--pull=never):
+# the kernel scripts/kmod-image.sh reads from it, the rootfs and the sealer
+# (whose bootc must be the very same binary as the image's) all match.
 build: keys/db.key
+	$(PODMAN) pull $(BASE)
 	kmod_args=$$(PODMAN="$(PODMAN)" FEDORA=$(FEDORA) KMOD_REPO=$(KMOD_REPO) KMOD_PUSH=$(KMOD_PUSH) \
 	  KMOD_BUILD_ARGS="$(KMOD_BUILD_ARGS)" scripts/kmod-image.sh $(BASE)); \
 	nvidia_args=$$(PODMAN="$(PODMAN)" NVIDIA_VERSION="$(NVIDIA_VERSION)" \
@@ -100,7 +104,7 @@ build: keys/db.key
 	  --build-arg SERIAL_CONSOLE=$(SERIAL_CONSOLE) \
 	  --security-opt label=disable \
 	  --build-context keys=$(KEYS_DIR) \
-	  $(ROOTFS_BUILD_FLAGS) --target rootfs -t $(ROOTFS_IMAGE) -f Containerfile .; \
+	  --pull=never $(ROOTFS_BUILD_FLAGS) --target rootfs -t $(ROOTFS_IMAGE) -f Containerfile .; \
 	sde=$(or $(SOURCE_DATE_EPOCH),$$($(PODMAN) run --rm --network=none --security-opt label=disable \
 	  -v $(CURDIR)/build/source-date-epoch.sh:/source-date-epoch.sh:ro \
 	  $(ROOTFS_IMAGE) /source-date-epoch.sh)); \
@@ -111,11 +115,11 @@ build: keys/db.key
 	  $(CHUNKAH_IMAGE) build --max-layers 128 --prune /sysroot/ -t $(CHUNKED_IMAGE) \
 	  | $(PODMAN) load
 	$(PODMAN) build --build-arg FEDORA=$(FEDORA) $(SIGN_ARGS) \
-	  --build-arg CHUNKED=$(CHUNKED_IMAGE) \
+	  --build-arg BASE=$(BASE) --build-arg CHUNKED=$(CHUNKED_IMAGE) \
 	  --build-arg CHUNKED_ID=$$($(PODMAN) image inspect --format '{{.Id}}' $(CHUNKED_IMAGE)) \
 	  --security-opt label=disable \
 	  $(BUILD_ARGS) \
-	  -t $(IMAGE) -f Containerfile.seal .
+	  --pull=never -t $(IMAGE) -f Containerfile.seal .
 	@echo "layers: $$($(PODMAN) inspect --format '{{len .RootFS.Layers}}' $(IMAGE))"
 
 vm/OVMF_VARS.qcow2: keys/db.key
