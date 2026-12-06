@@ -132,6 +132,12 @@ jobs:
       - name: Check runner compatibility
         run: scripts/ci-preflight.sh build
 
+      - name: Podman storage before the build (cache diagnostics)
+        run: |
+          sudo podman images -a --format '{{.ID}} {{.Created}} {{.Repository}}:{{.Tag}} parent={{.ParentId}}' \
+            | sort -k2 -n | tail -n 40
+          echo "images (-a): $(sudo podman images -a -q | wc -l)"
+
       - name: Build
         env:
           REGISTRY_USER: ${{ github.actor }}
@@ -151,6 +157,13 @@ jobs:
         run: |
           sudo --preserve-env=IMAGE_REPO,TAGS,REGISTRY_USER,REGISTRY_TOKEN \
             bash scripts/ci-push.sh
+
+      - name: Podman storage after the build (cache diagnostics)
+        if: always()
+        run: |
+          sudo podman images -a --format '{{.ID}} {{.Created}} {{.Repository}}:{{.Tag}} parent={{.ParentId}}' \
+            | sort -k2 -n | tail -n 40
+          echo "images (-a): $(sudo podman images -a -q | wc -l)"
 
       # before the cache volume is saved: trim it by age and size, oldest
       # first (scripts/ci-prune.sh). Not a plain prune: the untagged
