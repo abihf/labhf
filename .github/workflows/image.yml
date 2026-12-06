@@ -288,7 +288,7 @@ jobs:
         env:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          QUAY_USER: abihf
+          QUAY_USER: abihf+labhf-push
           QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
         run: |
           skopeo copy --preserve-digests --src-creds "$GHCR_USER:$GHCR_TOKEN" \
