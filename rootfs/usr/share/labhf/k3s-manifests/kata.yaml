@@ -1,6 +1,6 @@
 # Auto-applied by k3s (symlinked into /var/lib/rancher/k3s/server/manifests).
 # Pods with runtimeClassName: kata run in their own Cloud Hypervisor VM
-# (containerd handler "kata": /usr/share/labhf/containerd/kata.toml).
+# (CRI-O runtime "kata": /etc/crio/crio.conf.d/10-labhf.conf).
 # The VM grows with the pod's container limits (memory/vCPU hotplug) and hands
 # freed memory back to the host (free page reporting). The VMM, virtiofsd and
 # the guest kernel/agent are charged to the pod (sandbox_cgroup_only), so the

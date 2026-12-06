@@ -1,6 +1,9 @@
 # Machine-local after install (/etc is persistent and 3-way merged on upgrade).
 selinux: true
 write-kubeconfig-mode: "0600"
+# containers run in Fedora's CRI-O (crio.service, /etc/crio/crio.conf.d/), not
+# in k3s's bundled containerd
+container-runtime-endpoint: "unix:///run/crio/crio.sock"
 # data lives on the encrypted root under /var/lib/rancher/k3s
 secrets-encryption: true
 # kubelet refuses to change kernel settings (values: sysctl.d/90-labhf-hardening.conf)

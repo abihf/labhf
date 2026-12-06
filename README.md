@@ -16,7 +16,7 @@ Immutable, sealed homelab OS built with [bootc](https://bootc.dev) on Fedora.
 | Firewall | own nftables table `inet labhf` next to k3s's rules: inbound only SSH + Traefik/NodePorts by default, pod/service IPs not reachable from outside; machine-local `/etc/labhf/firewall.d/*.nft` |
 | VPN | WireGuard: in-kernel module (Fedora, signed) + `wireguard-tools` (`wg`); `wg0` as a networkd `.netdev` (or `wg-quick`) |
 | SELinux | Fedora targeted policy, enforcing; `container-selinux` + `k3s-selinux` |
-| k3s + NVIDIA | static k3s binary, `nvidia-container-toolkit`; k3s auto-registers the `nvidia` runtime; RuntimeClass + device plugin auto-deployed |
+| k3s + NVIDIA | static k3s binary on Fedora's CRI-O (not k3s's bundled containerd), see [k3s and CRI-O](#k3s-and-cri-o); `nvidia-container-toolkit`, an `nvidia` CRI-O runtime; RuntimeClass + device plugin auto-deployed |
 | VM-isolated pods | Kata Containers (runtime-rs) + Cloud Hypervisor: `runtimeClassName: kata`; memory hotplug + free page reporting, so the VM grows on demand and hands freed memory back; see [Kata Containers](#kata-containers-vm-isolated-pods) |
 | Falco | db-signed `falco.ko` (kmod driver; the eBPF drivers can't read kernel memory under `lockdown=confidentiality`), loaded at boot; Falco itself deployed in k3s, pinned to that module's release; see [Falco in k3s](#falco-in-k3s) |
 | Users | `abi` (uid 1000) admin via `/etc/sudoers.d/50-abi`, password + SSH key set by `labhf-install-disk`; `gui` (uid 2000) runs the dashboard |
@@ -186,6 +186,42 @@ Address=10.0.0.1/24
 `sudo networkctl reload && sudo wg show`. `wg-quick@wg0` with
 `/etc/wireguard/wg0.conf` also works; use one or the other for an interface.
 
+### k3s and CRI-O
+
+k3s runs its containers in Fedora's CRI-O (`cri-o<minor>`, `crio.service`),
+not in the containerd it bundles (`container-runtime-endpoint` in
+`/etc/rancher/k3s/config.yaml`). CRI-O's settings are in
+`/etc/crio/crio.conf.d/10-labhf.conf`: SELinux labels on (Fedora's default is
+off), k3s's flannel CNI directories, and the `kata` and `nvidia` runtimes.
+Images live in `/var/lib/containers/storage` (shared with root podman).
+Unqualified names (`rancher/...`) mean docker.io, as under containerd
+(`/etc/containers/registries.conf.d/10-labhf-docker-io.conf`; Fedora's three
+search registries make CRI-O refuse them as ambiguous). containers/storage
+doesn't make its overlay directory a private mount
+(`/usr/share/containers/storage.conf.d/50-labhf.conf`, `skip_mount_home`):
+Kata's shim lives in its own mount namespace and must see the container
+rootfs overlays CRI-O mounts after the pod started, or the VM gets an empty
+rootfs. CRI-O's hostPort nftables table is created before crio starts
+(`/usr/lib/labhf/crio-hostports.nft`, `crio.service.d/50-labhf-hostports.conf`)
+so kube-proxy's NAT runs first, as it did ahead of containerd's portmap:
+traffic to a LoadBalancer IP that is the node's own then goes straight to the
+Service (with `externalTrafficPolicy: Local`, client address kept), not through
+the svclb pod's masquerade.
+`crictl` (k3s's) talks to CRI-O; there is no `ctr`. Registry mirrors and
+credentials are CRI-O's (mirrors in `/etc/containers/registries.conf.d/`,
+CAs and client certificates in `/etc/containers/certs.d/<host>/`, logins in
+a `global_auth_file` set in `/etc/crio/crio.conf.d/`), not k3s's
+`registries.yaml`; `k3s` airgap image tarballs aren't imported either.
+
+To bump k3s: `K3S_VERSION` and `K3S_SHA256` (the release's
+`sha256sum-amd64.txt`, line `k3s`) in the Containerfile. A new Kubernetes
+minor also needs `CRIO_MINOR` (Fedora ships one `cri-o1.NN` package per
+minor); `finalize.sh` fails the build if the two differ.
+
+Coming from an image with k3s's containerd: pods restart in CRI-O and pull
+their images again. The old containerd store stays in
+`/var/lib/rancher/k3s/agent/containerd` until removed by hand.
+
 ### Falco in k3s
 
 Falco's eBPF drivers (`modern_ebpf`, `ebpf`) need BPF reads of kernel memory,
@@ -232,10 +268,8 @@ Kata's own guest kernel. The image installs Kata's runtime-rs shim,
 `cloud-hypervisor`, `virtiofsd`, the guest kernel and the guest rootfs from
 the upstream `kata-static` release (`ADD --checksum`, `build/kata.sh`: only the
 CLH pieces of the 1G tarball). Fedora's kata RPM is QEMU-only, and Fedora has no
-cloud-hypervisor package. k3s's containerd gets a `kata` handler from
-`/usr/share/labhf/containerd/kata.toml`, linked into
-`/var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/` (tmpfiles.d),
-and a `kata` RuntimeClass is auto-deployed (`k3s-manifests/kata.yaml`, with
+cloud-hypervisor package. CRI-O gets a `kata` runtime (`runtime_type = "vm"`,
+`/etc/crio/crio.conf.d/10-labhf.conf`), and a `kata` RuntimeClass is auto-deployed (`k3s-manifests/kata.yaml`, with
 256Mi/250m pod overhead for the VMM, virtiofsd and the guest).
 Cloud Hypervisor and virtiofsd run as `container_kvm_t` with the pod's MCS
 label.
@@ -272,9 +306,10 @@ What changes for a pod under Kata:
 - `privileged: true` gives all capabilities inside the VM but no devices (not
   the host's, which Kata would otherwise hot-plug into the VM). Rootless
   dind needs `/dev/net/tun` and doesn't get it. Run rootful `docker:dind`
-  instead: the VM is the boundary. A pod with a privileged container loses
-  SELinux confinement around its VMM: cloud-hypervisor and virtiofsd then
-  run as `container_runtime_t` instead of `container_kvm_t:<MCS>`.
+  instead: the VM is the boundary. Under CRI-O a pod with a privileged
+  container keeps SELinux confinement around its VMM: cloud-hypervisor and
+  virtiofsd still run as `container_kvm_t:<MCS>` (under k3s's containerd they
+  ran as `container_runtime_t`).
   Non-privileged dind (all capabilities, writable cgroups) didn't stay up.
 - PodSecurity `baseline` still flags privileged containers and hostPaths:
   it doesn't know the pod runs in a VM.
@@ -290,7 +325,10 @@ device reaches the VM as its own virtio-blk disk: no virtio-fs, no LVM, and no
 repartitioning. The loop device uses direct I/O (no host page cache for it)
 and passes discard through, so space a pod frees (`mount -o discard`, or
 `fstrim`) goes back to the host (500 MB written and deleted in the VM test:
-the file went 70M → 570M → 70M).
+the file went 70M → 570M → 70M). The loop devices are labelled
+`container_file_t:s0` (udev, `61-labhf-block.rules`): Kata's cloud-hypervisor
+runs as `container_kvm_t` with the pod's MCS label, also for pods with a
+privileged container, and may not open a `fixed_disk_device_t` disk.
 
 ```bash
 sudo install -d /etc/labhf/blockdev

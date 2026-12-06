@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Install everything from upstream binary repos.
 set -euxo pipefail
+: "${CRIO_MINOR:?}"
 
 # Keep downloaded RPMs in the build cache mount (/var/cache/libdnf5); skip
 # %doc files (licenses are %license and stay: the image is redistributed)
@@ -60,6 +61,7 @@ dnf -y install --setopt=install_weak_deps=False \
     mdadm smartmontools htop usbutils \
     systemd-networkd wireguard-tools kea \
     container-selinux k3s-selinux \
+    "cri-o${CRIO_MINOR}" \
     audit initscripts-service \
     cage wlr-randr \
     mesa-dri-drivers libglvnd-egl libglvnd-gles libwayland-client libwayland-egl \
@@ -71,6 +73,14 @@ dnf -y install --setopt=install_weak_deps=False \
 # home-dashboard is not an RPM, so nothing requires the libraries it loads;
 # keep the strip step's dnf remove from cleaning them up as unused
 dnf -y mark user libglvnd-egl libglvnd-gles libwayland-client libwayland-egl
+
+# CRI-O runs k3s's containers (k3s's own containerd stays off). Its CNI
+# configs are a 10.85.0.0/16 bridge on cni0, the bridge flannel uses: crio
+# reads k3s's CNI directory instead (/etc/crio/crio.conf.d/10-labhf.conf),
+# and they go, so nothing else picks them up either
+rm -f /etc/cni/net.d/100-crio-bridge.conflist /etc/cni/net.d/110-crio-ipv4-bridge.conflist.disabled \
+    /etc/cni/net.d/200-loopback.conflist
+crio --version
 
 # The kmod RPM is built unsigned (RPM Fusion's build never sees the db key);
 # the nvidia-sign stage signed its modules. Lay them over the RPM's files and
@@ -146,6 +156,7 @@ rpm -qa --qf '%{NAME}\n' 'python*' mpdecimal | xargs -r rpm -e --nodeps
 keep=(kernel-core bootc skopeo podman cage mesa-dri-drivers llvm-libs libwayland-egl libglvnd-egl
       linux-firmware amd-gpu-firmware amd-ucode-firmware realtek-firmware
       xorg-x11-drv-nvidia xorg-x11-drv-nvidia-cuda-libs nvidia-container-toolkit
+      "cri-o${CRIO_MINOR}" conmon crun
       container-selinux k3s-selinux systemd-networkd fuse3)
 rpm -q "${keep[@]}"
 if rpm -qa 'qemu-user-static*' python3-botocore nvidia-gpu-firmware localsearch \

@@ -8,3 +8,9 @@ SUBSYSTEM=="block", KERNEL=="md*", ACTION=="add|change", TEST=="md/stripe_cache_
 # than bfq and md does its own merging across members
 ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd*[!0-9]", \
   ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="mq-deadline"
+# labhf-blockdev loop devices (Block PVs; ID_LOOP_BACKING_FILENAME is the loop
+# ref, set by 60-persistent-storage.rules): container_file_t, so a Kata pod's
+# cloud-hypervisor (container_kvm_t:<MCS>) may open the device it hot-plugs
+# into the VM. fixed_disk_device_t is refused to it.
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="loop*", ENV{ID_LOOP_BACKING_FILENAME}=="labhf-*", \
+  SECLABEL{selinux}="system_u:object_r:container_file_t:s0"

@@ -14,14 +14,14 @@
 # gives freed guest memory back (virtio-balloon free page reporting).
 #
 # Layout (Fedora's kata-containers RPM is not installed, nothing collides):
-#   /usr/bin/containerd-shim-kata-v2             runtime-rs shim (containerd runtime_path)
+#   /usr/bin/containerd-shim-kata-v2             runtime-rs shim (CRI-O runtime_path)
 #   /usr/bin/cloud-hypervisor                    VMM
 #   /usr/libexec/kata-containers/virtiofsd       shares pod volumes with the guest
 #   /usr/share/kata-containers/vmlinux.container guest kernel
 #   /usr/share/kata-containers/kata-containers.img  guest rootfs (erofs)
 #   /usr/share/defaults/kata-containers/runtime-rs/configuration.toml  CLH config
 # A machine-local /etc/kata-containers/runtime-rs/configuration.toml takes
-# precedence (the shim's own search order; containerd passes no ConfigPath).
+# precedence (the shim's own search order; CRI-O passes no runtime_config_path).
 set -euxo pipefail
 
 src=/opt/kata

@@ -8,6 +8,12 @@ kver=$(ls /usr/lib/modules)
 # k3s (k3s stage): the SELinux type the policy assigns (should be k3s_exec_t or similar)
 /usr/bin/k3s --version
 matchpathcon /usr/bin/k3s || true
+# k3s runs its containers in Fedora's CRI-O: both must be the same Kubernetes
+# minor (K3S_VERSION and CRIO_MINOR in the Containerfile)
+k3s_minor=$(/usr/bin/k3s --version | sed -nE '1s/^k3s version v([0-9]+\.[0-9]+)\..*/\1/p')
+crio_minor=$(crio --version | sed -nE '1s/^crio version ([0-9]+\.[0-9]+)\..*/\1/p')
+[[ -n $k3s_minor && $k3s_minor == "$crio_minor" ]] || {
+    echo "k3s ($k3s_minor) and CRI-O ($crio_minor) are different Kubernetes minors" >&2; exit 1; }
 
 # --- units -------------------------------------------------------------------
 systemctl enable \
@@ -17,6 +23,7 @@ systemctl enable \
     labhf-firewall.service \
     var-home.mount \
     auditd.service \
+    crio.service \
     k3s.service \
     smartd.service \
     labhf-k3s-manifests.service \
@@ -34,7 +41,7 @@ ln -sf /usr/lib/systemd/system/getty@.service /etc/systemd/system/autovt@.servic
 # gui.service (kiosk on tty1) stays disabled: until the TPM is enrolled, tty1
 # must show the LUKS passphrase prompt / a login. Enabled by hand afterwards.
 # DNS from networkd (DNS= / DHCP), via resolved's uplink file: programs that
-# read resolv.conf (dig, containerd, k3s, Go binaries) ask the network's DNS
+# read resolv.conf (dig, CRI-O, k3s, Go binaries) ask the network's DNS
 # servers directly. Not the stub (127.0.0.53): a k3s LoadBalancer or hostPort
 # on 53 (a DNS server in the cluster) DNATs every local address's port 53,
 # 127.0.0.53/54 included, to its pod; while that pod is down, the host has no

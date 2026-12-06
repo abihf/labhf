@@ -38,6 +38,9 @@
 
 ARG FEDORA=45
 ARG BASE=quay.io/fedora/fedora-bootc:${FEDORA}
+# CRI-O for k3s: Fedora's cri-o<minor> package, the same Kubernetes minor as
+# K3S_VERSION (finalize.sh fails the build otherwise)
+ARG CRIO_MINOR=1.37
 # base of the kmod stages: labhf-kmod:<KVER> (scripts/kmod-image.sh, via the Makefile)
 ARG KMOD_BASE
 # Falco: the release deployed in k3s (falco-manifest) and the driver its
@@ -170,10 +173,12 @@ RUN --network=none \
 # SOURCE_DATE_EPOCH (the newest package build time), which would put the same
 # binary in a new layer whenever any package changes.
 
-# k3s: upstream static binary
+# k3s: upstream static binary. Its containers run in Fedora's CRI-O (packages
+# stage, CRIO_MINOR), not in the containerd k3s bundles: keep the two on the
+# same Kubernetes minor (finalize.sh checks)
 FROM scratch AS k3s-src
-ARG K3S_VERSION=v1.37.2+k3s1
-ARG K3S_SHA256=265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda
+ARG K3S_VERSION=v1.37.3+k3s1
+ARG K3S_SHA256=08ff1663d3e1aa392785c3d8928a33b296ccb6753037e00b490ce35a9810ec3c
 ADD --link --checksum=sha256:${K3S_SHA256} \
     https://github.com/k3s-io/k3s/releases/download/${K3S_VERSION}/k3s /k3s
 
@@ -232,6 +237,7 @@ RUN --mount=type=bind,source=build/stubs.sh,target=/ctx/stubs.sh \
 # other build scripts keeps this (slowest) layer.
 FROM base AS packages
 ARG FEDORA
+ARG CRIO_MINOR
 # the RUN below mounts the kmods from other stages, which is not part of its
 # cache key (podman's layer cache in CI): these ARGs are, so a new kernel,
 # driver or db certificate re-runs it
@@ -248,7 +254,7 @@ RUN --mount=type=bind,source=build/packages.sh,target=/ctx/build/packages.sh \
     --mount=type=bind,from=stubs,source=/out,target=/ctx/stubs \
     --mount=type=cache,id=labhf-dnf,target=/var/cache/libdnf5,sharing=locked \
     --mount=type=tmpfs,target=/tmp \
-    /ctx/build/packages.sh
+    CRIO_MINOR="${CRIO_MINOR}" /ctx/build/packages.sh
 
 # ---------------------------------------------------------------------------
 # The last stage here, and the last one CI caches. chunkah then reads it as

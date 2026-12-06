@@ -1,0 +1,42 @@
+# CRI-O's hostPort table, as CRI-O creates it (cri-o internal/hostport/
+# hostport_nftables.go, v1.37), loaded before crio starts
+# (crio.service.d/50-labhf-hostports.conf). CRI-O's own "add" of these objects
+# is then a no-op, and it fills the maps and chains itself.
+#
+# Why: CRI-O's prerouting/output chains hook in at the same priority (dstnat)
+# as kube-proxy's iptables-nft "ip nat" chains, and at equal priority the chain
+# registered last runs first. Left to itself CRI-O creates this table when the
+# first hostPort pod starts, after kube-proxy, so its hostPort DNAT wins: traffic
+# to a LoadBalancer IP that is the node's own (k3s ServiceLB) goes through the
+# svclb pod, which masquerades it, and externalTrafficPolicy: Local Services
+# lose the client address (NetworkPolicies on LAN ipBlocks then reject it).
+# Registered first, this table runs after kube-proxy, as hostPorts did under
+# k3s's containerd (CNI portmap behind KUBE-SERVICES): kube-proxy handles the
+# LoadBalancer IPs, CRI-O every other hostPort.
+# IPv4 only: the cluster has no IPv6 pod addresses.
+table ip crio-hostports {
+	comment "HostPort rules created by CRI-O"
+	map hostports {
+		type inet_proto . inet_service : ipv4_addr . inet_service
+		comment "hostports on all local IPs (protocol . hostPort -> podIP . podPort)"
+	}
+	map hostipports {
+		type ipv4_addr . inet_proto . inet_service : ipv4_addr . inet_service
+		comment "hostports on specific IPs (hostIP . protocol . hostPort -> podIP . podPort)"
+	}
+	set hairpins {
+		type ipv4_addr . ipv4_addr
+		comment "hostport hairpin connections"
+	}
+	chain hostports {
+	}
+	chain prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+	}
+	chain output {
+		type nat hook output priority dstnat; policy accept;
+	}
+	chain masquerading {
+		type nat hook postrouting priority srcnat; policy accept;
+	}
+}

@@ -83,6 +83,19 @@ kubectl run labhf-check --restart=Never --image=docker.io/library/busybox:1.37 \
   --overrides='{"spec":{"volumes":[{"name":"p","hostPath":{"path":"/media/public"}}],"containers":[{"name":"labhf-check","image":"docker.io/library/busybox:1.37","volumeMounts":[{"name":"p","mountPath":"/public"}],"command":["sh","-c","date > /public/labhf-check && echo public-write-ok; nslookup kubernetes.default.svc.cluster.local >/dev/null && echo cluster-dns-ok; wget -qO- -T5 http://example.com >/dev/null && echo egress-ok; o=$(wget -qO- -T5 http://kubernetes.default.svc:443/ 2>&1); case $o in *HTTP/*) echo api-ok;; *) echo api-FAIL;; esac; true"]}]}}' >/dev/null 2>&1
 kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/labhf-check --timeout=180s >/dev/null && kubectl logs labhf-check
 kubectl delete pod labhf-check --wait=false >/dev/null; rm -f /home/public/labhf-check
+echo "runtime: $(crictl version | awk '/RuntimeName|RuntimeVersion/{printf "%s ", $2}')"
+# Kata: the pod runs its own guest kernel in Cloud Hypervisor (CRI-O runtime "kata")
+kubectl delete pod labhf-kata --ignore-not-found --wait >/dev/null
+kubectl run labhf-kata --restart=Never --image=docker.io/library/busybox:1.37 \
+  --overrides='{"spec":{"runtimeClassName":"kata","volumes":[{"name":"p","hostPath":{"path":"/media/public"}}],"containers":[{"name":"labhf-kata","image":"docker.io/library/busybox:1.37","volumeMounts":[{"name":"p","mountPath":"/public"}],"command":["sh","-c","echo kernel=$(uname -r); date > /public/labhf-kata && echo kata-public-write-ok; nslookup kubernetes.default.svc.cluster.local >/dev/null && echo kata-cluster-dns-ok; wget -qO- -T5 http://example.com >/dev/null && echo kata-egress-ok; true"]}]}}' >/dev/null
+if kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/labhf-kata --timeout=240s >/dev/null; then
+    out=$(kubectl logs labhf-kata); echo "$out" | grep -v '^kernel='
+    k=$(echo "$out" | sed -n 's/^kernel=//p')
+    [[ -n $k && $k != "$(uname -r)" ]] && echo "kata-guest-kernel-ok ($k)" || echo "kata-guest-kernel-FAIL ($k)"
+else
+    echo "kata-pod-FAIL"; kubectl describe pod labhf-kata | tail -8
+fi
+kubectl delete pod labhf-kata --wait=false >/dev/null; rm -f /home/public/labhf-kata
 kubectl create secret generic labhf-check --from-literal=k=LABHFCHECKVALUE >/dev/null
 echo "secret in plaintext in the db: $(strings /var/lib/rancher/k3s/server/db/state.db 2>/dev/null | grep -c LABHFCHECKVALUE)"
 kubectl delete secret labhf-check >/dev/null
