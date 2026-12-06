@@ -8,6 +8,12 @@
 ARG FEDORA=45
 ARG BASE=quay.io/fedora/fedora-bootc:${FEDORA}
 ARG CHUNKED=localhost/labhf-chunked:build
+# ID of that image (the Makefile passes it). The steps that read it through
+# `--mount=type=bind,from=` get it as an ARG so that podman's layer cache (CI
+# keeps one between runs) re-runs them when it changes: a mount from another
+# stage is not part of a RUN's cache key, and a cached sealer would ship a UKI
+# whose composefs digest is of an older image.
+ARG CHUNKED_ID=
 
 FROM ${CHUNKED} AS chunked
 
@@ -22,6 +28,7 @@ RUN --mount=type=cache,id=labhf-dnf,target=/var/cache/libdnf5,sharing=locked \
 # the signature carries a signing time, so these bytes are new every build.
 FROM signer AS sdboot-sign
 ARG SB_CERT_SHA256
+ARG CHUNKED_ID
 RUN --network=none \
     --mount=type=bind,from=chunked,source=/usr/lib/systemd/boot/efi,target=/in \
     --mount=type=secret,id=sb_key \
@@ -40,6 +47,7 @@ COPY --from=sdboot-sign /out/ /usr/lib/systemd/boot/efi/
 
 FROM signer AS sealer
 ARG SB_CERT_SHA256
+ARG CHUNKED_ID
 RUN --network=none \
     --mount=type=bind,from=signed,target=/target \
     --mount=type=bind,source=build,target=/ctx/build \

@@ -112,6 +112,7 @@ build: keys/db.key
 	  | $(PODMAN) load
 	$(PODMAN) build --build-arg FEDORA=$(FEDORA) $(SIGN_ARGS) \
 	  --build-arg CHUNKED=$(CHUNKED_IMAGE) \
+	  --build-arg CHUNKED_ID=$$($(PODMAN) image inspect --format '{{.Id}}' $(CHUNKED_IMAGE)) \
 	  --security-opt label=disable \
 	  $(BUILD_ARGS) \
 	  -t $(IMAGE) -f Containerfile.seal .

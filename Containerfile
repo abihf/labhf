@@ -232,6 +232,12 @@ RUN --mount=type=bind,source=build/stubs.sh,target=/ctx/stubs.sh \
 # other build scripts keeps this (slowest) layer.
 FROM base AS packages
 ARG FEDORA
+# the RUN below mounts the kmods from other stages, which is not part of its
+# cache key (podman's layer cache in CI): these ARGs are, so a new kernel,
+# driver or db certificate re-runs it
+ARG KVER
+ARG NVIDIA_VERSION
+ARG SB_CERT_SHA256
 # third-party repo files (not pinned: a changed file re-runs the dnf step)
 ADD --link --chmod=0644 \
     https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
