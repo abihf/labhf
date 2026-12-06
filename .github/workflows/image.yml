@@ -92,7 +92,9 @@ jobs:
       - name: Cache podman storage
         uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
         with:
-          path: /mnt/containers
+          path: |
+            /mnt/containers
+            /mnt/blobcache
 
       # rootful (as the build ran before, as root in a privileged container):
       # image storage on /mnt, the disk checked above
@@ -100,6 +102,11 @@ jobs:
         run: |
           podman --version
           sudo mkdir -p /mnt/containers /etc/containers
+          # podman's blob info cache (compressed digest of each layer and where
+          # the registry has it) lives on the cache volume too: without it every
+          # push compresses and uploads all layers, with it ghcr's are skipped
+          sudo mkdir -p /mnt/blobcache /var/lib/containers
+          sudo ln -sfn /mnt/blobcache /var/lib/containers/cache
           sudo tee /etc/containers/storage.conf >/dev/null <<'EOF'
           [storage]
           driver = "overlay"
