@@ -126,17 +126,9 @@ jobs:
           netns = "host"
           EOF
           sudo podman info --format '{{.Store.GraphRoot}} {{.Store.GraphDriverName}}'
-          # is the storage on the cache volume? (cache hit: it starts non-empty)
-          findmnt -T /mnt/containers; sudo du -sh /mnt/containers
 
       - name: Check runner compatibility
         run: scripts/ci-preflight.sh build
-
-      - name: Podman storage before the build (cache diagnostics)
-        run: |
-          sudo podman images -a --format '{{.ID}} {{.Created}} {{.Repository}}:{{.Tag}} parent={{.ParentId}}' \
-            | sort -k2 -n | tail -n 40
-          echo "images (-a): $(sudo podman images -a -q | wc -l)"
 
       - name: Build
         env:
@@ -158,13 +150,6 @@ jobs:
           sudo --preserve-env=IMAGE_REPO,TAGS,REGISTRY_USER,REGISTRY_TOKEN \
             bash scripts/ci-push.sh
 
-      - name: Podman storage after the build (cache diagnostics)
-        if: always()
-        run: |
-          sudo podman images -a --format '{{.ID}} {{.Created}} {{.Repository}}:{{.Tag}} parent={{.ParentId}}' \
-            | sort -k2 -n | tail -n 40
-          echo "images (-a): $(sudo podman images -a -q | wc -l)"
-
       # before the cache volume is saved: trim it by age and size, oldest
       # first (scripts/ci-prune.sh). Not a plain prune: the untagged
       # intermediate images of the Containerfile stages ARE the build cache.
@@ -175,10 +160,6 @@ jobs:
           MAX_GB: 30
           PRUNE_AFTER: 168h
         run: sudo --preserve-env=MAX_GB,PRUNE_AFTER bash scripts/ci-prune.sh
-
-      - name: Cache volume usage
-        if: always()
-        run: findmnt -T /mnt/containers; sudo du -sh /mnt/containers
 
       - name: Remove signing material
         if: always()
