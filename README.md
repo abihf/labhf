@@ -548,16 +548,14 @@ on every push to `main`, weekly (Fedora/NVIDIA updates) and on demand; a manual
 run only tests the pushed `:latest` unless its `build` input is ticked.
 
 1. **build** (Namespace runner `namespace-profile-labhf;container.privileged=true`):
-   `make build` via [`scripts/ci-build.sh`](scripts/ci-build.sh). The
-   `Containerfile` (up to `rootfs`) is built by `docker buildx` on a Namespace
-   **remote builder** (`make build ROOTFS_DOCKER=1`), which sends the image back
-   as a tarball (~4 GB); rootful podman (Ubuntu 26.04's, installed by
-   [`redhat-actions/podman-install`](https://github.com/redhat-actions/podman-install),
-   image storage on `/mnt`, nothing cached between runs) loads it and does the
-   rest: tree, chunkah, seal. **The build secrets, including the db private key,
-   are sent to the remote builder** (the signing stages are in the
-   `Containerfile`). It fails if the db key turns up anywhere in the image, then
-   pushes `ghcr.io/<owner>/labhf:sha-<commit>` only.
+   `make build` via [`scripts/ci-build.sh`](scripts/ci-build.sh), with rootful
+   podman (Ubuntu 26.04's, installed by
+   [`redhat-actions/podman-install`](https://github.com/redhat-actions/podman-install)).
+   Its image storage (`/mnt/containers`) is a Namespace cache volume
+   ([`nscloud-cache-action`](https://namespace.so/docs/reference/github-actions/nscloud-cache-action)),
+   so the layers of the build survive between runs. It fails if the db key
+   turns up anywhere in the image, then pushes
+   `ghcr.io/<owner>/labhf:sha-<commit>` only.
    The runner is a container: `scripts/ci-preflight.sh build` checks it can run
    podman (privileged, mounts, `RUN` steps, network), and the workflow writes a
    `containers.conf` without keyring, cgroups, sysctls and netavark (not usable
@@ -571,8 +569,8 @@ run only tests the pushed `:latest` unless its `build` input is ticked.
    the other tags (`latest`, `YYYYMMDD`, or the branch name) onto the tested
    digest. It only gets the public `SB_DB_CRT`, never the signing key.
 
-The layer cache of the `Containerfile` build (up to `rootfs`) is the remote
-builder's (locally, podman's storage), so a run only rebuilds the steps whose inputs changed. Each app is its
+The layer cache of the `Containerfile` build (up to `rootfs`) is podman's
+storage on the Namespace cache volume, so a run only rebuilds the steps whose inputs changed. Each app is its
 own stage, and each step mounts only the scripts it runs: editing
 `finalize.sh` keeps the dnf, NVIDIA, k3s and dashboard layers. Downloads are
 `ADD --checksum` in `FROM scratch` stages, so they survive a new base image.
