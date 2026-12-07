@@ -25,7 +25,7 @@ Immutable, sealed homelab OS built with [bootc](https://bootc.dev) on Fedora.
 ## Layout
 
 ```
-Containerfile          image build up to rootfs (multi-stage, see header)
+Containerfile          image build: rootfs, split into layers by chunkah (multi-stage, see header)
 Containerfile.seal     composefs digest + signed UKI over the chunked layers
 Containerfile.tools    host helper container: openssl, sbsigntools, virt-fw-vars
 build/                 scripts run inside build stages
@@ -498,7 +498,9 @@ bootc has no partial (per-file) pulls, also not with zstd:chunked, but it
 skips layers it already has. So `make build` doesn't ship one flat tree: it
 builds `rootfs`, splits it with [chunkah](https://github.com/coreos/chunkah)
 into up to 128 content-based layers (one or more RPMs per layer, offline, no
-keys, only `rootfs` mounted), then computes the composefs digest and signs
+keys, only `rootfs` mounted; stages `chunkah` and `chunked` of the same
+`Containerfile` build, chunkah's "`FROM oci:` trick", which needs podman 6.0 /
+buildah 1.44), then computes the composefs digest and signs
 the UKI over exactly those layers (`Containerfile.seal`; `/boot` is the last,
 small layer). A package update then only changes its layers. The base image's
 unused ostree repo in `/sysroot/` (2G) is dropped in the same step, and images
@@ -615,7 +617,8 @@ own stage, and each step mounts only the scripts it runs: editing
 `finalize.sh` keeps the dnf, NVIDIA, k3s and dashboard layers. Downloads are
 `ADD --checksum` in `FROM scratch` stages, so they survive a new base image.
 chunkah and the seal run every time and are not cached: their layers change
-whenever `rootfs` does. A new
+whenever `rootfs` does (chunkah's step gets a new `CHUNKAH_RUN_ID` on every
+build: a cache hit would skip it, and `FROM oci:` would find nothing). A new
 digest of `quay.io/fedora/fedora-bootc` (every day or two) invalidates every step after
 `FROM base`. The NVIDIA and Falco kmod stages are not built on it: they start
 from `kmod-base`, our own `ghcr.io/<owner>/labhf-kmod:<kernel>`

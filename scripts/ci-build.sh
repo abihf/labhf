@@ -16,9 +16,10 @@ set -euo pipefail
 podman login ghcr.io -u "$REGISTRY_USER" --password-stdin <<<"$REGISTRY_TOKEN"
 trap 'podman logout ghcr.io >/dev/null 2>&1 || true' EXIT
 
-# Only the Containerfile build (up to rootfs: nvidia kmod, apps, dnf installs,
-# finalize, directory mtimes) is cached. chunkah and the seal run every time:
-# their layers are new whenever rootfs is. Secrets are not in the cache key:
+# Only the Containerfile build up to rootfs (nvidia kmod, apps, dnf installs,
+# finalize, directory mtimes) is cached. Its chunkah step (CHUNKAH_RUN_ID) and
+# the seal run every time: their layers are new whenever rootfs is.
+# Needs podman >= 6.0 (the Makefile checks: FROM oci: in the Containerfile). Secrets are not in the cache key:
 # SB_CERT_SHA256 is, so a new db key re-runs the signing steps. Cached layers
 # hold signed files, never the key. A new base image digest invalidates
 # everything after FROM.

@@ -5,6 +5,8 @@
 /backup
 # local build output
 /out
+# chunkah's output directory in the build context (stays empty, see Containerfile)
+/.chunkah
 vm/
 *.raw
 *.qcow2

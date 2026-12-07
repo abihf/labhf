@@ -22,20 +22,23 @@ KMOD_BUILD_ARGS ?=
 NVIDIA_VERSION ?=
 # extra `podman build` flags for the final (sealed) image, e.g. --label ... (CI)
 BUILD_ARGS  ?=
-# chunkah splits rootfs into content-based layers (pinned by digest)
+# chunkah splits rootfs into content-based layers (pinned by digest); it runs
+# in the Containerfile build (stage chunkah)
 CHUNKAH_IMAGE ?= quay.io/coreos/chunkah:v0.7.1@sha256:71e593421c5de7dcc7c8c5c50e98d3bac572055a76f399f61a491d123c20a523
-ROOTFS_IMAGE  ?= localhost/labhf-rootfs:build
 CHUNKED_IMAGE ?= localhost/labhf-chunked:build
 # chunkah clamps files without a package build time to SOURCE_DATE_EPOCH.
-# Default: the newest package build time in rootfs (build/source-date-epoch.sh),
-# so layers change with packages, not with every commit.
+# Default (empty): the newest package build time in rootfs
+# (build/source-date-epoch.sh), so layers change with packages, not with every commit.
 SOURCE_DATE_EPOCH ?=
+# The Containerfile build ends in FROM oci: of what a RUN wrote (stage
+# chunked): needs buildah 1.44, i.e. podman 6.0
+PODMAN_MIN_MAJOR := 6
 PUSH_ARGS   ?= --compression-format zstd
 # 1: add console=ttyS0 (boot log + passphrase prompt on the serial console),
 # for debugging in QEMU. Off in the image that ships.
 SERIAL_CONSOLE ?= 0
-# flags for the Containerfile build (up to rootfs), e.g. --no-cache: rebuild
-# everything, as on a fresh runner; CI: its registry layer cache
+# flags for the Containerfile build (rootfs and chunking), e.g. --no-cache:
+# rebuild everything, as on a fresh runner; CI: --layers
 ROOTFS_BUILD_FLAGS ?=
 
 DISK_SIZE   ?= 80G
@@ -85,16 +88,27 @@ import-sbctl:
 SIGN_ARGS = --secret id=sb_key,src=keys/db.key --secret id=sb_cert,src=keys/db.crt \
             --build-arg SB_CERT_SHA256=$$(sha256sum < keys/db.crt | cut -c1-64)
 
-# 1. rootfs (packages, signed modules, apps, config, directory mtimes pinned)
-# 2. chunkah: content-based layers; no network, no keys, only rootfs mounted
-#    (as one merged tree).
-#    /sysroot/ is emptied: the base image's ostree repo (2G) is unused with composefs
-# 3. seal: composefs digest + signed UKI over the chunked layers
+# 1. Containerfile, one build, tagged CHUNKED_IMAGE:
+#    rootfs (packages, signed modules, apps, config, directory mtimes pinned),
+#    then chunkah: content-based layers; no network, no keys, only rootfs
+#    mounted (as one merged tree). /sysroot/ is emptied: the base image's
+#    ostree repo (2G) is unused with composefs.
+#    CHUNKAH_RUN_ID (the time) makes the chunkah step run on every build;
+#    .chunkah/ is the (empty) context directory it writes into (see Containerfile).
+#    To look at rootfs alone: the same build with --target rootfs.
+# 2. seal: composefs digest + signed UKI over the chunked layers
 # BASE is pulled first, then every step uses that local copy (--pull=never):
 # the kernel scripts/kmod-image.sh reads from it, the rootfs and the sealer
 # (whose bootc must be the very same binary as the image's) all match.
 build: keys/db.key
+	@v=$$($(PODMAN) version --format '{{.Client.Version}}') && major=$${v%%.*} && \
+	if ! [ "$$major" -ge $(PODMAN_MIN_MAJOR) ] 2>/dev/null; then \
+	  echo "make build: $(PODMAN) is $$v, needs $(PODMAN_MIN_MAJOR).0 or newer (buildah 1.44, for FROM oci: in the Containerfile)" >&2; \
+	  exit 1; \
+	fi
 	$(PODMAN) pull $(BASE)
+	$(PODMAN) pull $(CHUNKAH_IMAGE)
+	mkdir -p .chunkah
 	kmod_args=$$(PODMAN="$(PODMAN)" FEDORA=$(FEDORA) KMOD_REPO=$(KMOD_REPO) KMOD_PUSH=$(KMOD_PUSH) \
 	  KMOD_BUILD_ARGS="$(KMOD_BUILD_ARGS)" scripts/kmod-image.sh $(BASE)); \
 	nvidia_args=$$(PODMAN="$(PODMAN)" NVIDIA_VERSION="$(NVIDIA_VERSION)" \
@@ -102,18 +116,12 @@ build: keys/db.key
 	$(PODMAN) build --build-arg FEDORA=$(FEDORA) $(SIGN_ARGS) \
 	  --build-arg BASE=$(BASE) $$kmod_args $$nvidia_args \
 	  --build-arg SERIAL_CONSOLE=$(SERIAL_CONSOLE) \
+	  --build-arg CHUNKAH_IMAGE=$(CHUNKAH_IMAGE) \
+	  --build-arg CHUNKAH_RUN_ID=$$(date -u +%Y%m%dT%H%M%S.%NZ) \
+	  --build-arg CHUNKAH_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
 	  --security-opt label=disable \
 	  --build-context keys=$(KEYS_DIR) \
-	  --pull=never $(ROOTFS_BUILD_FLAGS) --target rootfs -t $(ROOTFS_IMAGE) -f Containerfile .; \
-	sde=$(or $(SOURCE_DATE_EPOCH),$$($(PODMAN) run --rm --network=none --security-opt label=disable \
-	  -v $(CURDIR)/build/source-date-epoch.sh:/source-date-epoch.sh:ro \
-	  $(ROOTFS_IMAGE) /source-date-epoch.sh)); \
-	echo "SOURCE_DATE_EPOCH=$$sde ($$(date -ud @$$sde))"; \
-	$(PODMAN) run --rm --network=none --security-opt label=disable \
-	  --mount=type=image,src=$(ROOTFS_IMAGE),dest=/chunkah \
-	  -e SOURCE_DATE_EPOCH=$$sde \
-	  $(CHUNKAH_IMAGE) build --max-layers 128 --prune /sysroot/ -t $(CHUNKED_IMAGE) \
-	  | $(PODMAN) load
+	  --pull=never $(ROOTFS_BUILD_FLAGS) --target chunked -t $(CHUNKED_IMAGE) -f Containerfile .
 	$(PODMAN) build --build-arg FEDORA=$(FEDORA) $(SIGN_ARGS) \
 	  --build-arg BASE=$(BASE) --build-arg CHUNKED=$(CHUNKED_IMAGE) \
 	  --build-arg CHUNKED_ID=$$($(PODMAN) image inspect --format '{{.Id}}' $(CHUNKED_IMAGE)) \

@@ -18,9 +18,13 @@
 #   k3s, kata, home-dashboard   one per downloaded app (ADD --checksum), files in /out
 #   packages        all dnf work
 #   rootfs          packages + apps, config overlay, initramfs, directory
-#                   mtimes pinned (the last stage here)
-# then, in `make build` (none of it in the CI layer cache):
-#   chunkah       splits rootfs into up to 128 layers by package (offline, no keys)
+#                   mtimes pinned
+#   source-date-epoch  rootfs + /source-date-epoch (newest package build time)
+#   chunkah         splits rootfs into up to 128 layers by package (offline,
+#                   no keys), writes them as an OCI layout into the context
+#   chunked         FROM oci: that layout (the last stage here; needs
+#                   podman 6.0 / buildah 1.44, see the stage)
+# then, in `make build`:
 #   Containerfile.seal: signs systemd-boot, composefs digest + signed UKI
 #                 over the split image; final = split layers + signed
 #                 systemd-boot + /boot/EFI/Linux/<kver>.efi
@@ -43,6 +47,8 @@ ARG BASE=quay.io/fedora/fedora-bootc:${FEDORA}
 ARG CRIO_MINOR=1.37
 # base of the kmod stages: labhf-kmod:<KVER> (scripts/kmod-image.sh, via the Makefile)
 ARG KMOD_BASE
+# quay.io/coreos/chunkah, pinned by digest (CHUNKAH_IMAGE in the Makefile)
+ARG CHUNKAH_IMAGE
 # Falco: the release deployed in k3s (falco-manifest) and the driver its
 # kmod is built from (falco-src); see the Falco kmod section below
 ARG FALCO_VERSION=0.45.2
@@ -257,8 +263,7 @@ RUN --mount=type=bind,source=build/packages.sh,target=/ctx/build/packages.sh \
     CRIO_MINOR="${CRIO_MINOR}" /ctx/build/packages.sh
 
 # ---------------------------------------------------------------------------
-# The last stage here, and the last one CI caches. chunkah then reads it as
-# one merged tree (its layers don't matter).
+# chunkah reads it as one merged tree (its layers don't matter).
 FROM packages AS rootfs
 COPY --link --from=k3s /out/ /
 COPY --link --from=home-dashboard /out/ /
@@ -293,3 +298,49 @@ RUN rm -rf /run/dnf /run/secrets 2>/dev/null; \
 RUN --network=none \
     --mount=type=bind,source=build/normalize-mtimes.sh,target=/ctx/normalize-mtimes.sh \
     /ctx/normalize-mtimes.sh
+
+# ---------------------------------------------------------------------------
+# Split rootfs into content-based layers (chunkah: one or more RPMs per layer).
+#
+# How the layers get out of the build ("FROM oci:"): the chunkah RUN writes an
+# OCI layout into the build context (.chunkah/, made by the Makefile), and the
+# chunked stage is FROM that layout. Needs buildah >= 1.44 (podman >= 6.0;
+# the Makefile checks): it mounts an overlay over the whole context for the
+# build, so the RUN's writes are seen by the later FROM and are dropped
+# afterwards (.chunkah/ on the host stays empty). Older buildah does not
+# give the RUN's writes to FROM (FROM then fails with "no such file").
+
+# SOURCE_DATE_EPOCH for chunkah: computed in rootfs itself (it needs rpm and
+# the rpmdb). FROM rootfs, so the layer cache re-runs it whenever rootfs changes.
+FROM rootfs AS source-date-epoch
+RUN --network=none \
+    --mount=type=bind,source=build/source-date-epoch.sh,target=/ctx/source-date-epoch.sh \
+    /ctx/source-date-epoch.sh > /source-date-epoch
+
+# No network, no keys: only rootfs, the epoch and the (empty) output dir are
+# mounted. Not the whole context: it holds keys/db.key.
+# CHUNKAH_RUN_ID must differ on every build (the Makefile passes the time):
+# this RUN has to run every time, because its output only lives for this
+# build. A layer-cache hit (CI builds with --layers) would skip it, and
+# FROM oci: below would find nothing.
+# CHUNKAH_SOURCE_DATE_EPOCH: override (make SOURCE_DATE_EPOCH=...).
+FROM ${CHUNKAH_IMAGE} AS chunkah
+ARG CHUNKAH_RUN_ID
+ARG CHUNKAH_SOURCE_DATE_EPOCH=
+RUN --network=none \
+    --mount=type=bind,from=rootfs,target=/chunkah \
+    --mount=type=bind,from=source-date-epoch,source=/source-date-epoch,target=/run/source-date-epoch \
+    --mount=type=bind,source=.chunkah,target=/run/out,rw \
+    set -eu; \
+    test -n "${CHUNKAH_RUN_ID}" || { echo "CHUNKAH_RUN_ID not set (use make build)" >&2; exit 1; }; \
+    sde=${CHUNKAH_SOURCE_DATE_EPOCH:-$(cat /run/source-date-epoch)}; \
+    echo "chunkah: run ${CHUNKAH_RUN_ID}, SOURCE_DATE_EPOCH=$sde ($(date -ud "@$sde"))"; \
+    rm -rf /run/out/chunked; \
+    SOURCE_DATE_EPOCH=$sde chunkah build --max-layers 128 --prune /sysroot/ \
+        --output oci:/run/out/chunked
+
+# The split image, as chunkah wrote it. No instructions here: chunkah's layer
+# annotations are lost if any follow (buildah issue 6652). Labels, ENV and
+# CMD are added by Containerfile.seal. --after: the layout is only there once
+# the chunkah stage has run; buildah can't see that dependency by itself.
+FROM --after=chunkah oci:.chunkah/chunked AS chunked
