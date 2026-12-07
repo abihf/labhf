@@ -38,7 +38,7 @@ PUSH_ARGS   ?= --compression-format zstd
 # for debugging in QEMU. Off in the image that ships.
 SERIAL_CONSOLE ?= 0
 # flags for the Containerfile build (rootfs and chunking), e.g. --no-cache:
-# rebuild everything, as on a fresh runner; CI: --layers
+# rebuild everything, as on a fresh runner
 ROOTFS_BUILD_FLAGS ?=
 
 DISK_SIZE   ?= 80G

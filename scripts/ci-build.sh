@@ -26,8 +26,7 @@ trap 'podman logout ghcr.io >/dev/null 2>&1 || true' EXIT
 # The kmod base image (${IMAGE_REPO}-kmod:<kernel>, Containerfile.kmod) is
 # pulled, or built and pushed once per kernel.
 make build PODMAN=podman IMAGE=localhost/labhf:ci BUILD_ARGS="$BUILD_LABELS" \
-    KMOD_REPO="${IMAGE_REPO}-kmod" KMOD_PUSH=1 KMOD_BUILD_ARGS="$BUILD_LABELS" \
-    ROOTFS_BUILD_FLAGS="--layers"
+    KMOD_REPO="${IMAGE_REPO}-kmod" KMOD_PUSH=1 KMOD_BUILD_ARGS="$BUILD_LABELS"
 
 # the db key is a build secret only: make sure no copy of it is in the image
 needle=$(sed -n 2p keys/db.key)

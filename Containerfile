@@ -321,7 +321,7 @@ RUN --network=none \
 # mounted. Not the whole context: it holds keys/db.key.
 # CHUNKAH_RUN_ID must differ on every build (the Makefile passes the time):
 # this RUN has to run every time, because its output only lives for this
-# build. A layer-cache hit (CI builds with --layers) would skip it, and
+# build. A hit in podman's layer cache (on by default) would skip it, and
 # FROM oci: below would find nothing.
 # CHUNKAH_SOURCE_DATE_EPOCH: override (make SOURCE_DATE_EPOCH=...).
 FROM ${CHUNKAH_IMAGE} AS chunkah
