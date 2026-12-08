@@ -27,6 +27,7 @@ systemctl enable \
     k3s.service \
     smartd.service \
     labhf-k3s-manifests.service \
+    labhf-k3s-cleanup.service \
     labhf-firstboot-passwd.service \
     labhf-pcrlock.service \
     sysroot-state.mount

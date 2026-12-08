@@ -1,0 +1,24 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Delete pods that kubelet's graceful node shutdown left behind
+# (/usr/lib/labhf/kubelet.conf.d/50-labhf-shutdown.conf): it stops every pod
+# before a reboot, so a Deployment's, StatefulSet's or DaemonSet's pod ends
+# Succeeded ("Completed") or Failed, and stays listed next to its replacement
+# until k3s's pod GC threshold (12500). Those owners only ever leave a pod
+# finished that way; Job pods are left to the Job's history limits.
+# Run once per boot by labhf-k3s-cleanup.service.
+set -euo pipefail
+kubectl() { /usr/bin/k3s kubectl "$@"; }
+
+for _ in $(seq 60); do
+    kubectl get --raw=/readyz >/dev/null 2>&1 && break
+    sleep 5
+done
+
+kubectl get pods -A -o jsonpath='{range .items[*]}{.status.phase} {.metadata.namespace} {.metadata.name} {.metadata.ownerReferences[0].kind}{"\n"}{end}' |
+while read -r phase ns name owner; do
+    case $phase/$owner in
+    Succeeded/ReplicaSet|Succeeded/StatefulSet|Succeeded/DaemonSet|Failed/ReplicaSet|Failed/StatefulSet|Failed/DaemonSet)
+        kubectl -n "$ns" delete pod "$name" --wait=false ;;
+    esac
+done

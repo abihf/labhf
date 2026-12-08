@@ -212,10 +212,12 @@ stops crio (30s, the last 10s for critical pods; a kubelet drop-in,
 `/usr/lib/labhf/kubelet.conf.d/`, copied into k3s's
 `/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/` by tmpfiles.d: k3s's own
 defaults there set 0s, and kubelet 1.37 has no `--shutdown-grace-period`
-flag). Any container scope still running after that gets SIGKILL after 10s
-(`crio-.scope.d/50-labhf-stop.conf`). Without this, a Kata pod's scope (made
-by the shim's cgroups-rs, `TimeoutStopSec=5min`) held up a reboot for 5
-minutes. crio itself gets 15s, then SIGKILL
+flag). The pods it stops end `Completed` or `Error` next to their replacements;
+`labhf-k3s-cleanup.service` deletes those (not Job pods) once k3s is up after
+the next boot. A container scope still running when systemd stops it gets
+SIGKILL after 10s (`crio-.scope.d/50-labhf-stop.conf`). Without this, a Kata
+pod's scope (made by the shim's cgroups-rs, `TimeoutStopSec=5min`) held up a
+reboot for 5 minutes. crio itself gets 15s, then SIGKILL
 (`crio.service.d/50-labhf-stop.conf`): a `CreateContainer` that kubelet sent
 just before shutdown waits forever for its conmon scope, and crio's stop waits
 for it.
@@ -438,7 +440,7 @@ into RAM or onto the state volume):
 | Mount | Source | Set up by | If missing |
 |---|---|---|---|
 | `/media/public` | symlink → `/home/public` (encrypted state volume) | image (symlink), tmpfiles (directory) | always there |
-| `/media/data` | mdadm array, fstab by UUID | `labhf-setup-raid adopt` (machine `/etc/fstab`) | boots (`nofail`); **k3s stays down** (`x-systemd.required-by`), so media apps never see an empty library |
+| `/media/data` | mdadm array, fstab by UUID | `labhf-setup-raid adopt` (machine `/etc/fstab`) | boots (`nofail`); **k3s stays down** (`x-systemd.required-by`) and waits for the mount and its fsck (`x-systemd.before`), so media apps never see an empty library |
 | `/media/backup` | backup disk, fstab by UUID | by hand (fstab, e.g. `x-systemd.automount`) | |
 
 The RAID is mounted with `context=system_u:object_r:container_file_t:s0`, so

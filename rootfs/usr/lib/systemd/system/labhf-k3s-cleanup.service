@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Once per boot: delete the pods the last shutdown left finished
+# (/usr/bin/labhf-k3s-cleanup)
+[Unit]
+Description=Delete pods left finished by the last node shutdown
+After=k3s.service
+Requisite=k3s.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/labhf-k3s-cleanup
+TimeoutStartSec=10min
+
+[Install]
+WantedBy=k3s.service
