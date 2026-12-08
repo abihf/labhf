@@ -49,18 +49,28 @@ echo "storage after removing images: $(gb "$(used)") GB"
 podman system prune --build --force --filter "until=$PRUNE_AFTER"
 
 # 3. oldest first; an image that is still a parent of another is skipped (rmi
-#    fails), it goes in a later pass once its children are gone
+#    fails), it goes in a later pass once its children are gone.
+#    List "<created>|<id>": the creation time has spaces, so a "|" separates the
+#    fields. ({{.Created}} is a relative time ("2 seconds ago") in some podman
+#    versions: the id then came out as "seconds ago <hash>", every rmi failed,
+#    and nothing was ever removed.) The ISO timestamp sorts oldest first.
 limit=$(( MAX_GB * 1073741824 ))
 while (( $(used) > limit )); do
-    removed=0
-    while read -r _ id; do
-        podman rmi "$id" >/dev/null 2>&1 || continue
-        removed=1
-        echo "removed dangling image $id"
+    removed=0 failed=0
+    while IFS='|' read -r _ id; do
+        [[ -n $id ]] || continue
+        if err=$(podman rmi "$id" 2>&1); then
+            removed=1
+            echo "removed dangling image $id"
+        else
+            failed=$(( failed + 1 ))
+            echo "cannot remove $id: ${err##*$'\n'}"
+            continue
+        fi
         (( $(used) <= limit )) && break
     done < <(podman images -a --noheading --filter dangling=true \
-                 --format '{{.Created}} {{.ID}}' | sort -n)
-    (( removed )) || { echo "over the limit, but nothing left to remove"; break; }
+                 --format '{{.CreatedAt}}|{{.ID}}' | sort)
+    (( removed )) || { echo "over the limit, but nothing could be removed ($failed failed)"; break; }
 done
 
 echo "--- podman system df (after)"
