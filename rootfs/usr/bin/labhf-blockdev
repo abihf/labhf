@@ -60,11 +60,17 @@ attach)
         echo "$img on $dev"
     fi
     udevadm wait --timeout=30 "$link"
+    # container_file_t, so a Kata pod's cloud-hypervisor (container_kvm_t:<MCS>)
+    # may open the device it hot-plugs into the VM: fixed_disk_device_t is
+    # refused to it. Not a udev SECLABEL: udev sets labels on "add" only, and
+    # a loop device is added before a file is attached to it ("change").
+    chcon system_u:object_r:container_file_t:s0 "$dev"
     echo "$link -> $(readlink -f "$link")"
     ;;
 detach)
     for dev in $(attached); do
         losetup --detach "$dev"
+        restorecon "$dev"
         echo "detached $dev"
     done
     ;;

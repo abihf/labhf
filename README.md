@@ -207,6 +207,18 @@ so kube-proxy's NAT runs first, as it did ahead of containerd's portmap:
 traffic to a LoadBalancer IP that is the node's own then goes straight to the
 Service (with `externalTrafficPolicy: Local`, client address kept), not through
 the svclb pod's masquerade.
+Shutdown: kubelet's graceful node shutdown stops the pods before systemd
+stops crio (30s, the last 10s for critical pods; a kubelet drop-in,
+`/usr/lib/labhf/kubelet.conf.d/`, copied into k3s's
+`/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/` by tmpfiles.d: k3s's own
+defaults there set 0s, and kubelet 1.37 has no `--shutdown-grace-period`
+flag). Any container scope still running after that gets SIGKILL after 10s
+(`crio-.scope.d/50-labhf-stop.conf`). Without this, a Kata pod's scope (made
+by the shim's cgroups-rs, `TimeoutStopSec=5min`) held up a reboot for 5
+minutes. crio itself gets 15s, then SIGKILL
+(`crio.service.d/50-labhf-stop.conf`): a `CreateContainer` that kubelet sent
+just before shutdown waits forever for its conmon scope, and crio's stop waits
+for it.
 `crictl` (k3s's) talks to CRI-O; there is no `ctr`. Registry mirrors and
 credentials are CRI-O's (mirrors in `/etc/containers/registries.conf.d/`,
 CAs and client certificates in `/etc/containers/certs.d/<host>/`, logins in
@@ -326,9 +338,11 @@ repartitioning. The loop device uses direct I/O (no host page cache for it)
 and passes discard through, so space a pod frees (`mount -o discard`, or
 `fstrim`) goes back to the host (500 MB written and deleted in the VM test:
 the file went 70M → 570M → 70M). The loop devices are labelled
-`container_file_t:s0` (udev, `61-labhf-block.rules`): Kata's cloud-hypervisor
-runs as `container_kvm_t` with the pod's MCS label, also for pods with a
-privileged container, and may not open a `fixed_disk_device_t` disk.
+`container_file_t:s0` by `labhf-blockdev` after attaching (not a udev
+`SECLABEL`: udev labels only on `add`, before the file is attached): Kata's
+cloud-hypervisor runs as `container_kvm_t` with the pod's MCS label, also for
+pods with a privileged container, and may not open a `fixed_disk_device_t`
+disk.
 
 ```bash
 sudo install -d /etc/labhf/blockdev
