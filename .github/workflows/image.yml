@@ -167,8 +167,9 @@ jobs:
 
   test:
     needs: build
+    # main only: other branches just build and push :sha-<commit>
     # skipped build = manual run that tests :latest; a failed build stops here
-    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     # GitHub-hosted: a full kernel (FAT, loop partitions) and /dev/kvm. Holds
     # only the public db.crt, never the signing key.
     runs-on: ubuntu-26.04

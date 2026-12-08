@@ -7,6 +7,7 @@
 # Env: IMAGE_REPO (ghcr.io/<owner>/labhf), TAGS (space separated),
 #      REGISTRY_USER, REGISTRY_TOKEN, BUILD_LABELS (extra --label flags).
 #      (TAGS is only used by ci-push.sh.)
+#      BUILD_LOG (default /tmp/labhf-build.log): copy of the build output.
 # Layer cache of the Containerfile stages: podman's local storage, kept between
 # runs by the workflow (nscloud-cache-action on /mnt/containers).
 # Expects keys/db.key, keys/db.crt and keys/auth/*.auth in the checkout.
@@ -24,9 +25,12 @@ trap 'podman logout ghcr.io >/dev/null 2>&1 || true' EXIT
 # everything after FROM.
 # The kmod base image (${IMAGE_REPO}-kmod:<kernel>, Containerfile.kmod) is
 # pulled, or built and pushed once per kernel.
+# The build log is kept: scripts/ci-prune.sh reads from it which layers this
+# build used or created (the "--> <id>" lines), and removes the others.
+BUILD_LOG=${BUILD_LOG:-/tmp/labhf-build.log}
 make build PODMAN=podman IMAGE=localhost/labhf:ci BUILD_ARGS="$BUILD_LABELS" \
     KMOD_REPO="${IMAGE_REPO}-kmod" KMOD_PUSH=1 KMOD_BUILD_ARGS="$BUILD_LABELS" \
-    ROOTFS_BUILD_FLAGS="--layers"
+    ROOTFS_BUILD_FLAGS="--layers" 2>&1 | tee "$BUILD_LOG"
 
 # the db key is a build secret only: make sure no copy of it is in the image
 needle=$(sed -n 2p keys/db.key)
