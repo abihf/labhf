@@ -505,7 +505,11 @@ an empty policy that always unseals.
 
 `sudo labhf-pcrlock status` lists deployments vs. records. `bootc rollback`
 keeps unlocking (the rollback UKI stays recorded). A systemd-boot update on
-the ESP (`bootc upgrade` doesn't do one) needs `labhf-enroll-tpm` again.
+the ESP (`bootc upgrade` doesn't do one) needs `labhf-enroll-tpm` again:
+`status` marks the boot loader `CHANGED`, and `boot`/`shutdown` log a warning,
+when its Authenticode hash isn't the recorded one. `enroll` removes the old
+policy first, since the NV index can be updated only through the old policy,
+which a changed PCR 4 no longer satisfies.
 Without the lock: `sudo LABHF_PCRLOCK=0 labhf-enroll-tpm`.
 
 ### Update size: chunked layers

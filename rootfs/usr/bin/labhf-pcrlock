@@ -47,6 +47,33 @@ uki_of() {
     echo "$f"
 }
 
+loader_files() {
+    local e f
+    e=$(esp)
+    for f in "$e/EFI/BOOT/BOOTX64.EFI" "$e/EFI/systemd/systemd-bootx64.efi"; do
+        [[ -f $f ]] && echo "$f"
+    done
+}
+loader_record() { echo "$LOADER/$(basename "${1,,}" .efi).pcrlock"; }
+
+# The boot loader is recorded only by `enroll`: a systemd-boot update on the
+# ESP (bootctl update, or a new image's) changes PCR 4, so the next boot asks
+# for the passphrase. Prints "<state> loader <file>" per file; fails if any
+# file's Authenticode hash isn't the recorded one.
+loader_check() {
+    local f r st rc=0
+    while read -r f; do
+        r=$(loader_record "$f")
+        if [[ ! -f $r ]]; then st=MISSING rc=1
+        elif cmp -s <("$PL" lock-pe "$f" | jq -cS .) <(jq -cS . "$r"); then st=recorded
+        else st=CHANGED rc=1
+        fi
+        printf '%-8s %-8s %s\n' "$st" loader "${f#"$(esp)"/}"
+    done < <(loader_files)
+    return "$rc"
+}
+LOADER_WARNING="the boot loader on the ESP is not the one recorded by labhf-enroll-tpm (systemd-boot update?), so the next boot asks for the LUKS passphrase. If you updated it, run labhf-enroll-tpm; if not, the ESP was tampered with."
+
 lock_uki() {
     mkdir -p "$UKIS"
     "$PL" lock-uki --pcrlock="$UKIS/$1.pcrlock" "$(uki_of "$1")"
@@ -114,25 +141,28 @@ enroll)
     rm -rf "$LOADER" "$UKIS"
     mkdir -p "$LOADER" "$UKIS"
     chmod 0700 /var/lib/labhf "$DIR"
-    e=$(esp)
-    for f in "$e/EFI/BOOT/BOOTX64.EFI" "$e/EFI/systemd/systemd-bootx64.efi"; do
-        [[ -f $f ]] || continue
-        n=$(basename "${f,,}" .efi)
-        "$PL" lock-pe --pcrlock="$LOADER/$n.pcrlock" "$f"
+    while read -r f; do
+        "$PL" lock-pe --pcrlock="$(loader_record "$f")" "$f"
         say "recorded boot loader $f"
-    done
+    done < <(loader_files)
     while read -r v; do lock_uki "$v"; done < <(deployments)
+    # make-policy updates the NV index only through the old policy, which
+    # can't be satisfied once PCR 4 changed (new systemd-boot): start over.
+    # labhf-enroll-tpm re-binds the LUKS token to the new index right after.
+    [[ -f $POLICY ]] && "$PL" remove-policy --policy="$POLICY"
     make_policy
     ;;
 boot)
     [[ -f $POLICY ]] || { say "no pcrlock policy (labhf-enroll-tpm not run)"; exit 0; }
     b=$(booted)
     recorded "$b" || say "WARNING: the booted UKI (${b:0:16}…) is not in the TPM policy, so state was unlocked with the passphrase. If this deployment is yours, run labhf-enroll-tpm; if not, the ESP was tampered with."
+    loader_check >/dev/null || say "WARNING: $LOADER_WARNING"
     prune
     make_policy
     ;;
 shutdown)
     [[ -f $POLICY ]] || exit 0
+    loader_check >/dev/null || say "WARNING: $LOADER_WARNING"
     s=$(staged)
     [[ -n $s ]] || exit 0
     lock_uki "$s"
@@ -140,6 +170,8 @@ shutdown)
     ;;
 status)
     b=$(booted) s=$(staged) known=$(deployments)
+    loader_ok=1
+    loader_check || loader_ok=0
     while read -r v; do
         role=rollback; [[ $v == "$b" ]] && role=booted; [[ $v == "$s" ]] && role=staged
         if recorded "$v"; then st=recorded; else st=MISSING; fi
@@ -167,6 +199,9 @@ status)
         echo "next boot: not a bootc UKI (bootctl list): no TPM unlock"
     elif [[ ! -f $POLICY ]]; then
         echo "next boot: $how ${n:0:16}…, no rollback lock (any db-signed UKI unlocks)"
+    elif (( ! loader_ok )); then
+        echo "next boot: boot loader CHANGED or MISSING above: LUKS passphrase"
+        echo "  if you updated systemd-boot, run: labhf-enroll-tpm"
     elif recorded "$n"; then
         echo "next boot: $how ${n:0:16}…, in the rollback lock: TPM unlock"
     elif [[ -n $s ]] && systemctl -q is-active labhf-pcrlock.service; then
